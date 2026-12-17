@@ -43,9 +43,9 @@
       pts.map(function (p) { return '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3"/>'; }).join('') + '</svg>';
     var li = document.createElement('li');
     var extra = c.id === 'ortopedik'
-      ? '<div style="padding:0 8px 16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">' +
-        '<a class="btn" href="ortopedik.html#/uygulama" style="display:inline-flex;width:auto;grid-template-columns:none;padding:8px 14px;min-height:38px;font-size:14px;background:#6c3658;border-color:#6c3658;color:#fff">🩺 Uygulama Sınavı Stüdyosu (OSCE)</a>' +
-        '<span class="small muted">Resmi 20-25-35-20 form · 18 olgu · 8 dk canlı simülatör</span></div>'
+      ? '<div style="padding:0 8px 18px;display:flex;gap:12px;flex-wrap:wrap;align-items:center">' +
+        '<a class="btn" href="ortopedik.html#/uygulama" style="padding:8px 16px;min-height:38px;font-size:14px;background:#6c3658;border-color:#6c3658;color:#fff">Uygulama Sınavı Stüdyosu (OSCE)</a>' +
+        '<span class="small muted">Sıfırdan temel mantık · 18 olgu · 46 özel test · 8 dk prova</span></div>'
       : '';
     li.innerHTML = '<a href="' + c.id + '.html" style="--c:' + COLORS[c.id] + '"><div><h2>' + esc(c.title) + '</h2><p>' + esc(c.blurb) + '</p>' +
       '<div class="stats"><span>' + n + ' bölüm</span><span>' + c.questions + ' soru</span><span>' + c.cards + ' kart</span><span>' + done + ' bölüm tamam</span></div></div>' +

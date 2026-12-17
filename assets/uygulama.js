@@ -1,5 +1,4 @@
-// Ortopedik Rehabilitasyon Uygulama Sınavı (OSCE) Stüdyosu Motoru
-// Resmi HSBFFR89 (20-25-35-20) değerlendirme formuna göre 4 sekmeli bağımsız çalışma ortamı.
+// Ortopedik Rehabilitasyon Uygulama Sınavı (OSCE) — Ferah, Sıfırdan Öğreten Stüdyo Motoru
 (function () {
   'use strict';
 
@@ -18,10 +17,8 @@
 
   function calcTotal(lv) {
     if (!lv) return null;
-    const keys = ['c1', 'c2', 'c3', 'c4'];
-    if (keys.some(k => lv[k] == null)) return null;
-    const sum = (WEIGHTS.c1 * lv.c1 + WEIGHTS.c2 * lv.c2 + WEIGHTS.c3 * lv.c3 + WEIGHTS.c4 * lv.c4) / 4;
-    return Math.round(sum * 100) / 100;
+    if (['c1', 'c2', 'c3', 'c4'].some(k => lv[k] == null)) return null;
+    return Math.round(((WEIGHTS.c1 * lv.c1 + WEIGHTS.c2 * lv.c2 + WEIGHTS.c3 * lv.c3 + WEIGHTS.c4 * lv.c4) / 4) * 100) / 100;
   }
 
   function scoreTone(total) {
@@ -38,15 +35,27 @@
     return 'bad';
   }
 
+  function fmtClock(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function fmtTimeShort(ts) {
+    try { return new Date(ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+
   function loadState() {
     let s = null;
     try { s = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) {}
     s = s || {};
+    s.alphaDone = !!s.alphaDone;
     s.scores = s.scores || {};
+    s.studied = s.studied || {};
     s.scheduleDone = s.scheduleDone || {};
     s.testMastered = s.testMastered || {};
     s.simHistory = Array.isArray(s.simHistory) ? s.simHistory : [];
-    s.prefs = Object.assign({ hideAnswers: true }, s.prefs || {});
+    s.prefs = Object.assign({ studyMode: 'learn' }, s.prefs || {});
     return s;
   }
 
@@ -54,32 +63,16 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(st)); } catch (e) {}
   }
 
-  function fmtClock(sec) {
-    const s = Math.max(0, Math.floor(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-  }
-
-  function fmtTimeShort(ts) {
-    try {
-      return new Date(ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-    } catch (e) { return ''; }
-  }
-
   let activeTimer = null;
   function clearActiveTimer() {
-    if (activeTimer) {
-      clearInterval(activeTimer);
-      activeTimer = null;
-    }
+    if (activeTimer) { clearInterval(activeTimer); activeTimer = null; }
   }
   window.addEventListener('hashchange', clearActiveTimer);
 
   function renderStudio(root, opts) {
     const DATA = window.ORTO_UYGULAMA;
     if (!DATA || !Array.isArray(DATA.cases) || !DATA.cases.length) {
-      root.innerHTML = `<div class="panel empty">Uygulama sınavı verisi (<code>data/ortopedik_uygulama.js</code>) bulunamadı.</div>`;
+      root.innerHTML = `<div class="osce-card"><p>Uygulama sınavı verisi yüklenemedi.</p></div>`;
       return;
     }
 
@@ -89,91 +82,82 @@
     const TESTS = DATA.specialTests || [];
     const CONFUSIONS = DATA.confusions || [];
     const RUBRIC = DATA.rubric;
+    const ALPHA = DATA.alphabetCards || [];
 
-    // UI geçici durum
-    let activeTab = (opts && opts.tab && ['rota', 'olgular', 'testler', 'simulator'].includes(opts.tab)) ? opts.tab : 'rota';
-    let selectedCaseId = (opts && opts.itemId && CASE_MAP[opts.itemId]) ? opts.itemId : CASES[0].id;
-    let caseFilterTier = 'all'; // 'all' | '1' | '2' | 'weak'
-    let caseFilterRegion = 'all';
-    let caseSearch = '';
-    let revealedPillars = {}; // { [caseId]: { c1, c2, c3, c4 } }
-    let revealedEk = {};      // { [caseId:idx]: true }
+    // Başlangıç sekmesi: sıfırdan başlayanlar önce 0. Temel Mantık'ı görür
+    const validTabs = ['temel', 'olgular', 'testler', 'simulator', 'radar'];
+    let activeTab = (opts && opts.tab && validTabs.includes(opts.tab))
+      ? opts.tab
+      : (ST.alphaDone ? 'olgular' : 'temel');
+    if (opts && opts.tab === 'rota') activeTab = 'radar';
 
-    // Test matkapı durumu
-    let testSubTab = 'drill'; // 'drill' | 'list' | 'confusions'
+    // Adım 0 durumu
+    let alphaIdx = 0;
+
+    // Adım 1 (Olgular) durumu: activeCaseId === null -> Galeri görünümü; dolu -> Tek Olgu Adım-Adım görünümü
+    let activeCaseId = (opts && opts.itemId && CASE_MAP[opts.itemId]) ? opts.itemId : null;
+    if (activeCaseId) activeTab = 'olgular';
+    let caseStep = 0; // 0..4 (1. Hastalık, 2. Muayene, 3. Tedavi & Tutuş, 4. Ev Prog, 5. Puanla)
+    let galleryRegion = 'all';
+    let provaRevealed = {}; // { [caseId:step]: true }
+
+    // Adım 2 (Özel Testler) durumu
+    let testSub = 'drill'; // 'drill' | 'list' | 'confusions'
     let testRegion = 'all';
     let testQueue = [];
     let testFlipped = false;
     let confRegion = 'all';
 
-    // Canlı OSCE Simülatörü durumu
+    // Adım 3 (Simülatör) durumu
     let sim = {
       phase: 'setup', // 'setup' | 'running' | 'grading'
-      pool: 'all',
-      modeSec: 480, // 60 sn hazırlık + 420 sn sunum
+      pool: 't1',
+      modeSec: 480,
       prepSec: 60,
       caseObj: null,
       remainingSec: 480,
       elapsedSec: 0,
       paused: false,
       usedHint: false,
-      askedEk: null, // { soru, cevap }
+      askedEk: null,
       draftLevels: { c1: null, c2: null, c3: null, c4: null },
       draftNote: ''
     };
 
-    function getMetrics() {
-      const graded = CASES.map(c => ({ c, sc: ST.scores[c.id] })).filter(x => x.sc && x.sc.total != null);
-      const readyCount = graded.filter(x => x.sc.total >= 85).length;
-      const t1Cases = CASES.filter(c => c.tier === 1);
-      const t1Ready = t1Cases.filter(c => ST.scores[c.id] && ST.scores[c.id].total >= 85).length;
-      const avgTotal = graded.length ? Math.round((graded.reduce((a, x) => a + x.sc.total, 0) / graded.length) * 10) / 10 : null;
-
-      let weakestCrit = null;
-      if (graded.length) {
-        const avgs = RUBRIC.criteria.map(cr => {
-          const avg = graded.reduce((a, x) => a + (x.sc[cr.key] || 0), 0) / graded.length;
-          return { cr, avg: Math.round(avg * 100) / 100 };
-        }).sort((a, b) => a.avg - b.avg);
-        weakestCrit = avgs[0];
-      }
-
-      // Triyaj: en riskli 3 Tier-1 olgu
-      const triage = t1Cases
-        .map(c => ({ c, total: ST.scores[c.id] ? ST.scores[c.id].total : -1 }))
-        .filter(x => x.total < 85)
-        .sort((a, b) => a.total - b.total)
-        .slice(0, 3);
-
-      return { gradedCount: graded.length, readyCount, t1Count: t1Cases.length, t1Ready, avgTotal, weakestCrit, triage };
+    function getStats() {
+      const graded = CASES.filter(c => ST.scores[c.id] && ST.scores[c.id].total != null);
+      const ready = graded.filter(c => ST.scores[c.id].total >= 85).length;
+      const studied = CASES.filter(c => ST.studied[c.id] || (ST.scores[c.id] && ST.scores[c.id].total != null)).length;
+      const avg = graded.length
+        ? Math.round((graded.reduce((a, c) => a + ST.scores[c.id].total, 0) / graded.length) * 10) / 10
+        : null;
+      return { gradedCount: graded.length, ready, studied, avg };
     }
 
-    function openCase(id) {
+    function openCase(id, stepIdx) {
       if (!CASE_MAP[id]) return;
       clearActiveTimer();
-      selectedCaseId = id;
       activeTab = 'olgular';
-      if (ST.prefs.hideAnswers) {
-        revealedPillars[id] = {};
-      } else {
-        revealedPillars[id] = { c1: true, c2: true, c3: true, c4: true };
-      }
+      activeCaseId = id;
+      caseStep = stepIdx != null ? stepIdx : 0;
+      ST.studied[id] = true;
+      saveState(ST);
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    function startQuickDraw(specificCaseId) {
+    function startSim(specificId) {
       clearActiveTimer();
       activeTab = 'simulator';
-      let picked = specificCaseId ? CASE_MAP[specificCaseId] : null;
+      let picked = specificId ? CASE_MAP[specificId] : null;
       if (!picked) {
-        let poolList = CASES;
-        if (sim.pool === 't1') poolList = CASES.filter(c => c.tier === 1);
+        let list = CASES;
+        if (sim.pool === 't1') list = CASES.filter(c => c.tier === 1);
         else if (sim.pool === 'weak') {
-          const weak = CASES.filter(c => !ST.scores[c.id] || ST.scores[c.id].total < 85);
-          poolList = weak.length ? weak : CASES;
+          const w = CASES.filter(c => !ST.scores[c.id] || ST.scores[c.id].total < 85);
+          list = w.length ? w : CASES;
         }
-        picked = poolList[Math.floor(Math.random() * poolList.length)];
+        picked = list[Math.floor(Math.random() * list.length)];
       }
       sim.caseObj = picked;
       sim.phase = 'running';
@@ -182,9 +166,8 @@
       sim.paused = false;
       sim.usedHint = false;
       sim.askedEk = null;
-      const existing = ST.scores[picked.id];
       sim.draftLevels = { c1: null, c2: null, c3: null, c4: null };
-      sim.draftNote = existing ? (existing.note || '') : '';
+      sim.draftNote = (ST.scores[picked.id] && ST.scores[picked.id].note) || '';
 
       if (sim.modeSec > 0) {
         activeTimer = setInterval(() => {
@@ -192,702 +175,452 @@
           sim.elapsedSec++;
           sim.remainingSec = Math.max(0, sim.modeSec - sim.elapsedSec);
           updateClockDom();
-          if (sim.remainingSec <= 0) {
-            clearActiveTimer();
-          }
+          if (sim.remainingSec <= 0) clearActiveTimer();
         }, 1000);
       }
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    function updateClockDom() {
-      const clockEl = root.querySelector('#sim-clock-val');
-      if (clockEl) {
-        clockEl.textContent = sim.modeSec > 0 ? fmtClock(sim.remainingSec) : fmtClock(sim.elapsedSec);
-        clockEl.classList.toggle('urgent', sim.modeSec > 0 && sim.remainingSec <= 60);
-      }
-      const statusEl = root.querySelector('#sim-phase-label');
-      if (statusEl && sim.modeSec > 0) {
-        const curPhase = getSimPacingIndex();
-        const labels = [
-          'Hazırlık (Kafanda 4 adımı diz — test ve tutuşu planla)',
-          'Adım 1 — Hastalık Bilgisi (20p): Tanım, etiyoloji, klinik bulgular, evreler',
-          'Adım 2 — Fizyoterapi Değerlendirmesi (25p): Anamnez + Özel testleri uygula & yorumla',
-          'Adım 3 — FTR Planlama & Uygulama (35p — EN ÖNEMLİ): Hedef, pozisyon, tutuş, yönlendirme',
-          'Adım 4 — Hasta Eğitimi & Ev Programı (20p): Dozlanmış ev egzersizi, GYA, kırmızı bayrak'
-        ];
-        statusEl.textContent = labels[curPhase] || labels[4];
-        root.querySelectorAll('.phase-step').forEach((el, idx) => {
-          el.classList.toggle('active', curPhase === idx + 1);
-          el.classList.toggle('done', curPhase > idx + 1);
-        });
-      }
-    }
-
     function getSimPacingIndex() {
       if (sim.modeSec <= 0) return 1;
       if (sim.prepSec > 0 && sim.elapsedSec < sim.prepSec) return 0;
-      const activeDur = Math.max(60, sim.modeSec - sim.prepSec);
-      const t = sim.elapsedSec - sim.prepSec;
-      const ratio = t / activeDur;
-      if (ratio < 0.16) return 1;
-      if (ratio < 0.40) return 2;
-      if (ratio < 0.80) return 3;
+      const dur = Math.max(60, sim.modeSec - sim.prepSec);
+      const r = (sim.elapsedSec - sim.prepSec) / dur;
+      if (r < 0.16) return 1;
+      if (r < 0.40) return 2;
+      if (r < 0.80) return 3;
       return 4;
     }
 
+    function updateClockDom() {
+      const el = root.querySelector('#sim-clock-val');
+      if (el) {
+        el.textContent = sim.modeSec > 0 ? fmtClock(sim.remainingSec) : fmtClock(sim.elapsedSec);
+        el.classList.toggle('urgent', sim.modeSec > 0 && sim.remainingSec <= 60);
+      }
+      const pIdx = getSimPacingIndex();
+      root.querySelectorAll('.phase-step').forEach((node, i) => {
+        node.classList.toggle('active', pIdx === i + 1);
+        node.classList.toggle('done', pIdx > i + 1);
+      });
+    }
+
     function render() {
-      const m = getMetrics();
-      const weakLabel = m.weakestCrit
-        ? `${m.weakestCrit.cr.no}. ${m.weakestCrit.cr.name.split(' ')[0]} (${fmtPts(m.weakestCrit.avg)}/4)`
-        : 'Henüz puanlanmadı';
-
+      const st = getStats();
       root.innerHTML = `
-        <div class="mod-head" style="margin-bottom:var(--s4)">
-          <div class="row" style="justify-content:space-between;align-items:baseline">
+        <div class="osce-shell">
+          <header class="osce-topbar">
             <div>
-              <span class="osce-badge">Resmi Form · HSBFFR89 (20-25-35-20)</span>
-              <h1 style="margin-top:8px;font-size:clamp(26px,4vw,38px)">Ortopedik Uygulama Sınavı Stüdyosu</h1>
-              <p class="lede" style="font-size:16.5px;margin-top:6px">Normal teorik akıştan ayrı OSCE hazırlık alanı: sesli geri çağırma, yatak başı tutuş reçeteleri, ${TESTS.length} özel test matkapı ve 8 dk canlı sınav simülatörü.</p>
+              <span class="osce-eyebrow">Ortopedik Rehabilitasyon · Uygulama Sınavı</span>
+              <h1>Sıfırdan OSCE Hazırlık Stüdyosu</h1>
+              <p class="sub">Resmi 20–25–35–20 değerlendirme formuna göre adım adım öğren, elinle prova et ve kendini puanla.</p>
             </div>
-            <a class="btn quiet" href="#/" style="min-height:38px;font-size:14px">← Normal Akışa Dön</a>
-          </div>
-        </div>
+            <div class="osce-meta-line">
+              <span>İncelenen <strong>${st.studied}/${CASES.length}</strong></span>
+              <span>·</span>
+              <span>Hazır (≥85) <strong>${st.ready}/${CASES.length}</strong></span>
+              ${st.avg != null ? `<span>·</span><span>Ortalama <strong>${fmtPts(st.avg)}</strong></span>` : ''}
+            </div>
+          </header>
 
-        <div class="osce-strip" role="region" aria-label="Hazırlık özeti">
-          <div class="osce-strip-stats">
-            <div class="osce-stat">
-              <small>Hazır Olgu (≥85)</small>
-              <strong class="${m.readyCount >= 14 ? 'is-good' : ''}">${m.readyCount} / ${CASES.length}</strong>
-            </div>
-            <div class="osce-stat">
-              <small>Tier 1 Çekirdek</small>
-              <strong class="${m.t1Ready === m.t1Count ? 'is-good' : ''}">${m.t1Ready} / ${m.t1Count}</strong>
-            </div>
-            <div class="osce-stat">
-              <small>Ortalama OSCE</small>
-              <strong class="${m.avgTotal != null ? (m.avgTotal >= 85 ? 'is-good' : m.avgTotal < 65 ? 'is-weak' : '') : ''}">${m.avgTotal != null ? fmtPts(m.avgTotal) + ' / 100' : '—'}</strong>
-            </div>
-            <div class="osce-stat">
-              <small>En Zayıf Kriter</small>
-              <strong class="${m.weakestCrit && m.weakestCrit.avg < 3 ? 'is-weak' : ''}">${esc(weakLabel)}</strong>
-            </div>
-          </div>
-          <button class="btn" id="strip-quick-draw" style="min-height:40px;font-size:14.5px">🎲 Kör Olgu Çek</button>
-        </div>
+          <nav class="osce-nav" aria-label="Uygulama hazırlık adımları">
+            <button class="osce-nav-btn${activeTab === 'temel' ? ' active' : ''}" data-nav="temel">
+              0. Temel Mantık${ST.alphaDone ? ' ✓' : ''}
+            </button>
+            <button class="osce-nav-btn${activeTab === 'olgular' ? ' active' : ''}" data-nav="olgular">
+              1. Olgular (${CASES.length})
+            </button>
+            <button class="osce-nav-btn${activeTab === 'testler' ? ' active' : ''}" data-nav="testler">
+              2. Özel Testler (${TESTS.length})
+            </button>
+            <button class="osce-nav-btn${activeTab === 'simulator' ? ' active' : ''}" data-nav="simulator">
+              3. Sınav Provası
+            </button>
+            <button class="osce-nav-btn quiet-right${activeTab === 'radar' ? ' active' : ''}" data-nav="radar">
+              Plan &amp; Radar
+            </button>
+          </nav>
 
-        <div class="osce-tabs" role="tablist" aria-label="Uygulama stüdyosu sekmeleri">
-          <button class="osce-tab${activeTab === 'rota' ? ' active' : ''}" data-tab="rota" role="tab" aria-selected="${activeTab === 'rota'}">🗓️ Rota & Radar</button>
-          <button class="osce-tab${activeTab === 'olgular' ? ' active' : ''}" data-tab="olgular" role="tab" aria-selected="${activeTab === 'olgular'}">🩺 18 Olgu Stüdyosu</button>
-          <button class="osce-tab${activeTab === 'testler' ? ' active' : ''}" data-tab="testler" role="tab" aria-selected="${activeTab === 'testler'}">🤲 Özel Test Matkapı</button>
-          <button class="osce-tab${activeTab === 'simulator' ? ' active' : ''}" data-tab="simulator" role="tab" aria-selected="${activeTab === 'simulator'}">🎯 8 dk OSCE Simülatörü</button>
+          <div id="osce-stage"></div>
         </div>
-
-        <div id="osce-tab-stage"></div>
       `;
 
-      root.querySelector('#strip-quick-draw').addEventListener('click', () => startQuickDraw(null));
-      root.querySelectorAll('.osce-tab').forEach(btn => {
+      root.querySelectorAll('[data-nav]').forEach(btn => {
         btn.addEventListener('click', () => {
-          if (activeTab === 'simulator' && btn.dataset.tab !== 'simulator') clearActiveTimer();
-          activeTab = btn.dataset.tab;
+          const next = btn.dataset.nav;
+          if (activeTab === 'simulator' && next !== 'simulator') clearActiveTimer();
+          if (next === 'olgular' && activeTab === 'olgular') activeCaseId = null;
+          activeTab = next;
           render();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         });
       });
 
-      const stage = root.querySelector('#osce-tab-stage');
-      if (activeTab === 'rota') renderTabRota(stage, m);
-      else if (activeTab === 'olgular') renderTabOlgular(stage);
-      else if (activeTab === 'testler') renderTabTestler(stage);
-      else if (activeTab === 'simulator') renderTabSimulator(stage);
+      const stage = root.querySelector('#osce-stage');
+      if (activeTab === 'temel') renderTemel(stage);
+      else if (activeTab === 'olgular') renderOlgular(stage);
+      else if (activeTab === 'testler') renderTestler(stage);
+      else if (activeTab === 'simulator') renderSimulator(stage);
+      else if (activeTab === 'radar') renderRadar(stage);
     }
 
-    /* ============================================================
-       SEKME 1: ROTA, 18x4 RADAR & KURTARICI ŞABLON
-       ============================================================ */
-    function renderTabRota(stage, metrics) {
-      const sched = DATA.schedule || [];
-      const rescue = DATA.rescueTemplate || {};
-      const totalTasks = sched.reduce((a, b) => a + (b.tasks || []).length, 0);
-      const doneTasks = sched.reduce((a, b) => a + (b.tasks || []).filter(t => ST.scheduleDone[t.id]).length, 0);
+    /* ================================================================
+       ADIM 0: TEMEL MANTIK (Sıfırdan Başlayanlar İçin 5 Sakin Kart)
+       ================================================================ */
+    function renderTemel(stage) {
+      if (!ALPHA.length) {
+        stage.innerHTML = `<div class="osce-card"><p>Temel rehber bulunamadı.</p></div>`;
+        return;
+      }
+      if (alphaIdx < 0) alphaIdx = 0;
+      if (alphaIdx >= ALPHA.length) alphaIdx = ALPHA.length - 1;
+      const card = ALPHA[alphaIdx];
+      const isLast = alphaIdx === ALPHA.length - 1;
 
-      const triageHtml = metrics.triage.length ? `
-        <div class="notice" style="margin-top:0">
-          <strong>⚠️ Öncelikli Tamir Listesi (Önce Bunları ≥85 Yap):</strong>
-          <div class="row" style="margin-top:8px">
-            ${metrics.triage.map(x => `
-              <button class="btn quiet triage-jump" data-cid="${x.c.id}" style="min-height:36px;font-size:13.5px;background:#fff">
-                #${x.c.num} ${esc(x.c.shortTitle || x.c.title)} (${x.total >= 0 ? fmtPts(x.total) + 'p' : 'Çalışılmadı'})
-              </button>
+      stage.innerHTML = `
+        <div class="osce-narrow">
+          <div class="osce-card">
+            <div class="alpha-progress" role="tablist" aria-label="Temel mantık adımları">
+              ${ALPHA.map((a, i) => `
+                <button class="alpha-dot${i === alphaIdx ? ' active' : i < alphaIdx ? ' done' : ''}" data-ai="${i}" aria-label="${esc(a.title)}"></button>
+              `).join('')}
+            </div>
+
+            <span class="osce-eyebrow">${esc(card.stepLabel)}</span>
+            <h2 style="font-size:clamp(22px,3.2vw,30px);margin-top:8px">${esc(card.title)}</h2>
+            <p class="alpha-lead">${esc(card.lead)}</p>
+
+            ${card.glossaryGrid ? `
+              <div class="glossary-grid">
+                ${card.glossaryGrid.map(g => `
+                  <div class="glossary-row">
+                    <strong>${esc(g.term)}</strong>
+                    <span>${esc(g.plain)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${(card.sections || []).map(sec => `
+              <div class="alpha-sec">
+                <h3>${esc(sec.heading)}</h3>
+                ${sec.body ? `<p>${esc(sec.body)}</p>` : ''}
+                ${sec.list ? `<ul>${sec.list.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+              </div>
             `).join('')}
-          </div>
-        </div>
-      ` : `<div class="notice info" style="margin-top:0"><strong>🎉 Harika!</strong> Tüm Tier 1 çekirdek olgular ≥85 seviyesinde. Şimdi 8 dk canlı OSCE simülatöründe kör çekilişle hız ve stres provası yap!</div>`;
 
-      const radarRows = CASES.map(c => {
-        const sc = ST.scores[c.id];
-        const cell = (k) => {
-          const v = sc ? sc[k] : null;
-          return `<span class="radar-cell ${levelTone(v)}">${v != null ? v + '/4' : '—'}</span>`;
-        };
-        const tot = sc ? sc.total : null;
-        return `
-          <tr data-cid="${c.id}">
-            <td><strong>${c.num}</strong></td>
-            <td>
-              <div style="font-weight:650">${esc(c.shortTitle || c.title)}</div>
-              <div class="small muted">${esc(c.region)} · <span class="osce-badge ${c.tier === 1 ? 't1' : 't2'}" style="font-size:10px;padding:1px 6px">Tier ${c.tier}</span></div>
-            </td>
-            <td>${cell('c1')}</td>
-            <td>${cell('c2')}</td>
-            <td>${cell('c3')}</td>
-            <td>${cell('c4')}</td>
-            <td><span class="radar-cell ${scoreTone(tot)}" style="min-width:54px">${tot != null ? fmtPts(tot) : '—'}</span></td>
-          </tr>
-        `;
-      }).join('');
-
-      stage.innerHTML = `
-        ${triageHtml}
-
-        <div class="panel" id="rubric-section">
-          <div class="row" style="justify-content:space-between;align-items:baseline">
-            <h2>1. Resmi Değerlendirme Formu Ağırlıkları (HSBFFR89)</h2>
-            <span class="small muted">${esc(RUBRIC.formulaText)}</span>
-          </div>
-          <div class="rubric-bar" aria-label="Puan ağırlıkları">
-            <div class="rb-c1" style="width:20%" title="Hastalık Bilgisi: 20 puan">1. Hastalık · 20p</div>
-            <div class="rb-c2" style="width:25%" title="Değerlendirme ve Özel Testler: 25 puan">2. Değerl. & Test · 25p</div>
-            <div class="rb-c3" style="width:35%" title="Planlama ve Uygulama Becerisi: 35 puan">3. Plan & Uygulama · 35p ★</div>
-            <div class="rb-c4" style="width:20%" title="Hasta Eğitimi ve Ev Programı: 20 puan">4. Ev Prog. · 20p</div>
-          </div>
-          <p class="small muted" style="margin:0 0 12px">
-            <strong>Stratejik Not:</strong> Toplam puanın <strong>%60'ı</strong> (25p + 35p) doğrudan <em>özel test uygulama/yorumlama + tedavi planı, hasta/terapist pozisyonlandırma ve tutuş becerisinden</em> gelir. Yalnızca teorik tanım söylemek 40 puanda bırakır; ellerini ve tutuşunu mutlaka sesli ve fiziksel prova et.
-          </p>
-          <details>
-            <summary style="cursor:pointer;font-weight:650;color:var(--accent)">📋 Resmi 0–4 Düzey Açıklamalarını Gör (Düzey 4 için tam olarak ne isteniyor?)</summary>
-            <div style="margin-top:14px;display:grid;gap:12px">
-              ${RUBRIC.criteria.map(cr => `
-                <div style="border:1px solid var(--rule);border-radius:var(--r-btn);padding:12px 14px;background:var(--paper)">
-                  <div style="font-weight:700;color:var(--accent)">${cr.no}. ${esc(cr.name)} (${cr.weight} puan)</div>
-                  <div class="small muted" style="margin-bottom:8px">${esc(cr.summary)}</div>
-                  <ul style="margin:0;padding-left:1.25em;font-family:var(--f-read);font-size:15px">
-                    ${(cr.levels || []).map((lv, idx) => `<li><strong>Düzey ${idx} (${fmtPts(cr.weight * idx / 4)}p):</strong> ${esc(lv)}</li>`).join('')}
-                  </ul>
-                </div>
-              `).join('')}
+            <div class="step-pager">
+              ${alphaIdx > 0
+                ? `<button class="btn quiet" id="alpha-prev">← Önceki</button>`
+                : `<a class="btn quiet" href="#/">← Ders ana sayfası</a>`}
+              ${!isLast
+                ? `<button class="btn" id="alpha-next">Sonraki adım →</button>`
+                : `<button class="btn" id="alpha-finish">Tamamladım, 1. Olgulara Geç →</button>`}
             </div>
-          </details>
-        </div>
-
-        <div class="panel">
-          <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:12px">
-            <h2>2. 18×4 Canlı Hazırlık Radarı</h2>
-            <span class="small muted">Satıra tıkla → o olgunun aktif provasına geç</span>
           </div>
-          <div class="radar-wrap">
-            <table class="radar-table">
-              <thead>
-                <tr>
-                  <th style="width:36px">#</th>
-                  <th>Olgu & Bölge</th>
-                  <th>Hastalık (20p)</th>
-                  <th>Değerl. (25p)</th>
-                  <th>Uygulama (35p)</th>
-                  <th>Ev Prog. (20p)</th>
-                  <th>Toplam /100</th>
-                </tr>
-              </thead>
-              <tbody>${radarRows}</tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:10px">
-            <h2>3. Bugünlük Yoğun Çalışma Rotası (Sınava 24 Saat)</h2>
-            <span class="pill acc">${doneTasks} / ${totalTasks} görev tamam</span>
-          </div>
-          <div class="bar" style="margin-bottom:18px"><i style="width:${totalTasks ? Math.round(doneTasks / totalTasks * 100) : 0}%"></i></div>
-          ${sched.map(bl => `
-            <div class="rota-block">
-              <div class="rota-block-head">
-                <div>
-                  <strong style="font-size:16px;color:var(--accent)">${esc(bl.title)}</strong>
-                  <span class="small muted" style="margin-left:8px">${esc(bl.time || '')} ${bl.duration ? '· ' + esc(bl.duration) : ''}</span>
-                </div>
-                <span class="small muted">${esc(bl.goal || '')}</span>
-              </div>
-              ${(bl.tasks || []).map(t => `
-                <label class="rota-task${ST.scheduleDone[t.id] ? ' done' : ''}">
-                  <input type="checkbox" data-tid="${esc(t.id)}" ${ST.scheduleDone[t.id] ? 'checked' : ''}>
-                  <span style="flex:1;font-family:var(--f-read);font-size:15.5px">${esc(t.text)}</span>
-                  ${t.actionTab ? `<button type="button" class="btn quiet rota-go" data-go-tab="${esc(t.actionTab)}" data-go-filter="${esc(t.actionFilter || '')}" style="min-height:30px;padding:3px 10px;font-size:12.5px">Aç →</button>` : ''}
-                </label>
-              `).join('')}
-            </div>
-          `).join('')}
-        </div>
-
-        <div class="panel" id="rescue-section">
-          <h2 style="margin-bottom:6px">4. Evrensel Kurtarıcı Şablon ("Beklenmedik Olgu Kalkanı")</h2>
-          <p class="small muted" style="margin:0 0 16px">Sınavda hiç beklemediğin bir olgu çıksa bile bu 4 adımı, kırmızı çizgileri ve yatak başı ergonomi kuralını uygulayarak 80–90+ bandını garantilersin.</p>
-          ${renderRescueTemplate(rescue)}
         </div>
       `;
 
-      stage.querySelectorAll('.triage-jump').forEach(b => b.addEventListener('click', () => openCase(b.dataset.cid)));
-      stage.querySelectorAll('.radar-table tbody tr').forEach(tr => tr.addEventListener('click', () => openCase(tr.dataset.cid)));
-      stage.querySelectorAll('.rota-task input[type="checkbox"]').forEach(cb => {
-        cb.addEventListener('change', () => {
-          if (cb.checked) ST.scheduleDone[cb.dataset.tid] = true;
-          else delete ST.scheduleDone[cb.dataset.tid];
-          saveState(ST);
-          render();
-        });
-      });
-      stage.querySelectorAll('.rota-go').forEach(btn => {
-        btn.addEventListener('click', e => {
-          e.preventDefault();
-          e.stopPropagation();
-          const t = btn.dataset.goTab;
-          const f = btn.dataset.goFilter;
-          if (t === 'cases' || t === 'olgular') {
-            caseFilterRegion = 'all';
-            caseFilterTier = f === 'tier-1' || f === '1' ? '1' : f === 'tier-2' || f === '2' ? '2' : f === 'weak' ? 'weak' : 'all';
-            activeTab = 'olgular';
-            render();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (t === 'tests' || t === 'testler') {
-            testSubTab = f === 'confusions' ? 'confusions' : 'drill';
-            activeTab = 'testler';
-            render();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (t === 'confusions') {
-            testSubTab = 'confusions';
-            activeTab = 'testler';
-            render();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (t === 'osce' || t === 'simulator') {
-            if (f === 'random') { startQuickDraw(null); return; }
-            activeTab = 'simulator';
-            render();
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (t === 'rescue') {
-            const targetId = f === 'neuro' ? '#rescue-neuro' : f === 'forbidden' ? '#rescue-forbidden' : f === 'rubric' ? '#rubric-section' : '#rescue-section';
-            const el = root.querySelector(targetId) || root.querySelector('#rescue-section');
-            if (el) {
-              if (el.tagName === 'DETAILS') el.open = true;
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }
-        });
-      });
-    }
-
-    function renderRescueTemplate(r) {
-      if (!r || !Object.keys(r).length) return '';
-      const steps = Array.isArray(r.fourSteps) ? r.fourSteps : [];
-      const redFlags = Array.isArray(r.redFlags) ? r.redFlags : [];
-      const forbidden = Array.isArray(r.sevenForbiddenRules) ? r.sevenForbiddenRules : [];
-      const phases = Array.isArray(r.phaseDefaults) ? r.phaseDefaults : [];
-      const dosages = Array.isArray(r.dosageTemplates) ? r.dosageTemplates : [];
-      const wb = Array.isArray(r.weightBearingTable) ? r.weightBearingTable : [];
-      const neuro = Array.isArray(r.neuroQuickRef) ? r.neuroQuickRef : [];
-      const ergo = r.ergonomicsRule;
-
-      return `
-        <div style="display:grid;gap:14px">
-          ${steps.length ? `
-            <details open id="rescue-steps" style="border:1px solid var(--rule);border-radius:var(--r-btn);padding:14px;background:var(--paper)">
-              <summary style="cursor:pointer;font-weight:700;color:var(--accent)">🗣️ Evrensel 4-Adım Sınav Konuşma İskeleti (7–8 Dakika Dağılımı)</summary>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:12px">
-                ${steps.map(s => `
-                  <div style="background:#fff;border:1px solid var(--rule);border-radius:var(--r-btn);padding:12px">
-                    <div style="font-weight:700;font-size:14.5px;color:var(--accent)">${esc(s.criterion || s.title || ('Adım ' + s.step))} ${s.targetTime ? `<span class="small muted">(${esc(s.targetTime)})</span>` : ''}</div>
-                    ${s.prompt ? `<p style="margin:6px 0 8px;font-family:var(--f-read);font-size:14.5px;font-style:italic;color:var(--ink-2)">"${esc(s.prompt)}"</p>` : ''}
-                    ${Array.isArray(s.checklist) ? `<ul style="margin:0;padding-left:1.2em;font-family:var(--f-read);font-size:14px">${s.checklist.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-                  </div>
-                `).join('')}
-              </div>
-            </details>
-          ` : ''}
-
-          ${forbidden.length ? `
-            <div class="contra-box" id="rescue-forbidden" style="margin-top:0">
-              <strong>🚫 Dr. Mustafa Yılmaz'ın Slaytlarındaki 7 Kesin Yasak / Sınav Kırmızı Çizgileri</strong>
-              <ul>
-                ${forbidden.map(x => typeof x === 'string'
-                  ? `<li>${esc(x)}</li>`
-                  : `<li><strong>${esc(x.title)}:</strong> ${esc(x.detail || x.text || '')}</li>`
-                ).join('')}
-              </ul>
-            </div>
-          ` : ''}
-
-          ${ergo ? `
-            <div class="bedside-card" id="rescue-ergo" style="margin-top:0">
-              <h4>🤲 ${esc(typeof ergo === 'string' ? 'Evrensel Yatak Başı Ergonomi & Tutuş Altın Kuralı' : (ergo.title || 'Yatak Başı Ergonomi & Tutuş Kuralları'))}</h4>
-              ${typeof ergo === 'string' ? `<p style="margin:0;font-family:var(--f-read);font-size:16px">${esc(ergo)}</p>` : `
-                <div class="bedside-grid">
-                  ${Array.isArray(ergo.patientPositioning) ? `<div class="bedside-box"><label>1. Hasta Pozisyonlandırması</label><ul style="margin:0;padding-left:1.2em">${ergo.patientPositioning.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-                  ${Array.isArray(ergo.therapistStance) ? `<div class="bedside-box"><label>2. Terapist Duruşu & Ergonomisi</label><ul style="margin:0;padding-left:1.2em">${ergo.therapistStance.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-                  ${Array.isArray(ergo.gripAndGuidance) ? `<div class="bedside-box span-full"><label>3. Tutuş (Stabilizasyon + Hareket Eli) ve Yönlendirme</label><ul style="margin:0;padding-left:1.2em">${ergo.gripAndGuidance.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-                </div>
-              `}
-            </div>
-          ` : ''}
-
-          <details id="rescue-flags" style="border:1px solid var(--rule);border-radius:var(--r-btn);padding:14px;background:var(--sheet)">
-            <summary style="cursor:pointer;font-weight:700;color:var(--accent)">🚩 Kırmızı Bayraklar (Red Flags) & Faz Bazlı Güvenli Tedavi Şablonu</summary>
-            <div style="display:grid;gap:16px;margin-top:12px">
-              <div>
-                <h4 style="margin:0 0 8px;color:var(--bad)">Kırmızı Bayraklar — Gördüğünde Tedaviyi Durdur & Sevk Et</h4>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
-                  ${redFlags.map(f => `
-                    <div style="padding:10px 12px;border-radius:var(--r-btn);background:var(--bad-bg);border:1px solid color-mix(in srgb, var(--bad) 30%, transparent)">
-                      <strong style="color:#6d1812;font-size:14.5px">${esc(f.title || '')}</strong>
-                      <div style="font-family:var(--f-read);font-size:14.5px;margin-top:4px"><strong>Bulgu:</strong> ${esc(f.signs || f.desc || '')}</div>
-                      ${f.action ? `<div style="font-family:var(--f-read);font-size:14px;margin-top:4px;color:#6d1812"><strong>Eylem:</strong> ${esc(f.action)}</div>` : ''}
-                    </div>
-                  `).join('')}
-                </div>
-              </div>
-              <div>
-                <h4 style="margin:0 0 8px">Fazlara Göre Güvenli Tedavi Varsayılanları</h4>
-                ${phases.map(p => `
-                  <div style="margin-bottom:10px;padding:10px 14px;background:var(--paper);border-left:3px solid var(--accent);border-radius:0 var(--r-btn) var(--r-btn) 0">
-                    <strong style="color:var(--accent)">${esc(p.phase || '')}</strong>
-                    <div style="font-family:var(--f-read);font-size:15px;margin-top:4px">
-                      ${p.goals ? `<div><strong>Hedef:</strong> ${esc(p.goals)}</div>` : ''}
-                      ${p.modalities ? `<div><strong>Modaliteler:</strong> ${esc(p.modalities)}</div>` : ''}
-                      ${p.exercises ? `<div><strong>Egzersizler:</strong> ${esc(p.exercises)}</div>` : ''}
-                      ${p.avoid ? `<div style="color:var(--bad)"><strong>Kaçın:</strong> ${esc(p.avoid)}</div>` : ''}
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          </details>
-
-          <details id="rescue-dosage" style="border:1px solid var(--rule);border-radius:var(--r-btn);padding:14px;background:var(--sheet)">
-            <summary style="cursor:pointer;font-weight:700;color:var(--accent)">💊 Evrensel Ev Egzersizi Dozları, Yük Verme (NWB→FWB) & Merdiven Kuralı</summary>
-            <div style="margin-top:12px;display:grid;gap:14px">
-              ${dosages.length ? `
-                <div>
-                  <h4 style="margin:0 0 8px">Ev Egzersizi Doz Şablonu (Kriter #4 — 20p)</h4>
-                  ${dosages.map(d => `<div class="dosage-item"><div class="d-name">${esc(d.category || d.type || d.ad)}</div><span class="d-dose">${esc(d.fitt || d.dose || d.doz)}</span>${d.note ? `<div class="d-note">${esc(d.note)}</div>` : ''}</div>`).join('')}
-                </div>
-              ` : ''}
-              ${wb.length ? `
-                <div>
-                  <h4 style="margin:0 0 8px">Kademeli Yük Verme (Weight-Bearing) & Merdiven Kuralı</h4>
-                  <div class="radar-wrap">
-                    <table class="radar-table">
-                      <thead><tr><th>Kod</th><th>Türkçe</th><th>Yük %</th><th>Klinik Uygulama & Cihaz</th></tr></thead>
-                      <tbody>${wb.map(w => `<tr><td><strong>${esc(w.code)}</strong></td><td>${esc(w.turkish || '')}</td><td><strong>${esc(w.percent || w.pct || '')}</strong></td><td style="font-family:var(--f-read)">${esc(w.rule || w.desc || '')}</td></tr>`).join('')}</tbody>
-                    </table>
-                  </div>
-                  <p class="small" style="margin:10px 0 0;color:var(--accent)"><strong>🪜 Merdiven Altın Kuralı:</strong> Çıkarken önce <strong>sağlam bacak</strong> ("İyi bacak cennete"), inerken önce <strong>koltuk değnekleri ve yaralı/kırık bacak</strong> ("Kötü bacak cehenneme").</p>
-                </div>
-              ` : ''}
-            </div>
-          </details>
-
-          ${neuro.length ? `
-            <details id="rescue-neuro" style="border:1px solid var(--rule);border-radius:var(--r-btn);padding:14px;background:var(--sheet)">
-              <summary style="cursor:pointer;font-weight:700;color:var(--accent)">⚡ Dermatom · Miyotom · Derin Tendon Refleksi (DTR) Hızlı Tablosu</summary>
-              <div class="radar-wrap" style="margin-top:12px">
-                <table class="radar-table">
-                  <thead><tr><th>Kök</th><th>Dermatom (Duyu)</th><th>Miyotom (Kas / Hareket)</th><th>Refleks (DTR)</th><th>Klinik İpucu</th></tr></thead>
-                  <tbody>
-                    ${neuro.map(n => `<tr><td><strong>${esc(n.root)}</strong></td><td style="font-family:var(--f-read)">${esc(n.dermatome)}</td><td style="font-family:var(--f-read)">${esc(n.myotome)}</td><td>${esc(n.reflex || '—')}</td><td class="small" style="font-family:var(--f-read)">${esc(n.clinicalCue || '—')}</td></tr>`).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          ` : ''}
-        </div>
-      `;
-    }
-
-    /* ============================================================
-       SEKME 2: 18 OLGU ÇALIŞMA STÜDYOSU (AKTİF GERİ ÇAĞIRMA)
-       ============================================================ */
-    function renderTabOlgular(stage) {
-      const regions = ['all', ...Array.from(new Set(CASES.map(c => c.region)))];
-      const filtered = CASES.filter(c => {
-        if (caseFilterTier === '1' && c.tier !== 1) return false;
-        if (caseFilterTier === '2' && c.tier !== 2) return false;
-        if (caseFilterTier === 'weak' && ST.scores[c.id] && ST.scores[c.id].total >= 85) return false;
-        if (caseFilterRegion !== 'all' && c.region !== caseFilterRegion) return false;
-        if (caseSearch.trim()) {
-          const q = caseSearch.trim().toLowerCase();
-          if (!c.title.toLowerCase().includes(q) && !c.region.toLowerCase().includes(q) && !(c.vignette || '').toLowerCase().includes(q)) return false;
-        }
-        return true;
-      });
-
-      if (filtered.length && !filtered.some(c => c.id === selectedCaseId)) {
-        selectedCaseId = filtered[0].id;
-      }
-      const cur = CASE_MAP[selectedCaseId] || CASES[0];
-      const curIdx = CASES.findIndex(c => c.id === cur.id);
-      const prevC = curIdx > 0 ? CASES[curIdx - 1] : null;
-      const nextC = curIdx < CASES.length - 1 ? CASES[curIdx + 1] : null;
-
-      if (!revealedPillars[cur.id]) {
-        revealedPillars[cur.id] = ST.prefs.hideAnswers ? {} : { c1: true, c2: true, c3: true, c4: true };
-      }
-      const rev = revealedPillars[cur.id];
-      const allOpen = !!(rev.c1 && rev.c2 && rev.c3 && rev.c4);
-      const savedScore = ST.scores[cur.id] || { c1: null, c2: null, c3: null, c4: null, total: null, note: '' };
-
-      stage.innerHTML = `
-        <div class="filter-bar">
-          <button class="chip${caseFilterTier === 'all' ? ' active' : ''}" data-ft="all">Tümü (${CASES.length})</button>
-          <button class="chip${caseFilterTier === '1' ? ' active' : ''}" data-ft="1">⭐ Tier 1 Çekirdek (10)</button>
-          <button class="chip${caseFilterTier === '2' ? ' active' : ''}" data-ft="2">🦴 Tier 2 Kırık & Özel (8)</button>
-          <button class="chip${caseFilterTier === 'weak' ? ' active' : ''}" data-ft="weak">⚠️ Eksik / &lt;85</button>
-          <input type="search" id="case-search" value="${esc(caseSearch)}" placeholder="Olgu ara..." style="margin-left:auto;padding:6px 12px;border:1.5px solid var(--rule);border-radius:999px;background:#fff;font-size:13.5px;min-width:170px">
-        </div>
-        <div class="filter-bar" style="margin-top:-8px">
-          ${regions.map(rg => `<button class="chip${caseFilterRegion === rg ? ' active' : ''}" data-fr="${esc(rg)}">${rg === 'all' ? 'Tüm Bölgeler' : esc(rg)}</button>`).join('')}
-        </div>
-
-        <div class="case-layout">
-          <aside class="case-sidebar" aria-label="Olgu listesi">
-            ${filtered.length ? filtered.map(c => {
-              const sc = ST.scores[c.id];
-              const tot = sc ? sc.total : null;
-              return `
-                <button class="case-item${c.id === cur.id ? ' active' : ''}" data-pick="${c.id}">
-                  <span class="cnum">${c.num}</span>
-                  <span>
-                    <div class="ctit">${esc(c.shortTitle || c.title)}</div>
-                    <div class="creg">${esc(c.region)} · T${c.tier}</div>
-                  </span>
-                  <span class="radar-cell ${scoreTone(tot)}" style="min-width:40px;font-size:12px">${tot != null ? fmtPts(tot) : '—'}</span>
-                </button>
-              `;
-            }).join('') : '<div class="small muted" style="padding:16px;text-align:center">Filtreye uyan olgu yok.</div>'}
-          </aside>
-
-          <section aria-label="Seçili olgu çalışma alanı">
-            <div class="panel" style="margin-bottom:var(--s4)">
-              <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:10px">
-                <div>
-                  <div class="row" style="gap:6px;margin-bottom:6px">
-                    <span class="osce-badge ${cur.tier === 1 ? 't1' : 't2'}">Tier ${cur.tier}</span>
-                    <span class="osce-badge soft">${esc(cur.region)}</span>
-                    <span class="osce-badge ${scoreTone(savedScore.total) === 'none' ? 'soft' : scoreTone(savedScore.total)}">
-                      ${savedScore.total != null ? 'Son Puan: ' + fmtPts(savedScore.total) + ' / 100' : 'Henüz puanlanmadı'}
-                    </span>
-                  </div>
-                  <h2 style="font-size:clamp(21px,3vw,28px)">Olgu #${cur.num}: ${esc(cur.title)}</h2>
-                </div>
-                <div class="row">
-                  <button class="btn ghost" id="btn-toggle-all" style="min-height:38px;font-size:13.5px">${allOpen ? '🙈 Temiz Prova (Gizle)' : '👁️ Tümünü Aç'}</button>
-                  <button class="btn" id="btn-sim-this" style="min-height:38px;font-size:13.5px">🎯 8 dk Simülasyon</button>
-                </div>
-              </div>
-
-              <div class="vignette-card">
-                <small>📋 Sınav Olgu Kartı</small>
-                ${esc(cur.vignette)}
-              </div>
-
-              <div class="row" style="justify-content:space-between;align-items:center">
-                <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--ink-2);cursor:pointer">
-                  <input type="checkbox" id="chk-hide-default" ${ST.prefs.hideAnswers ? 'checked' : ''} style="accent-color:var(--accent);width:17px;height:17px">
-                  Yeni olgu açıldığında cevapları gizli başlat (Aktif Geri Çağırma Modu)
-                </label>
-                <div class="row" style="gap:6px">
-                  ${prevC ? `<button class="btn quiet" id="btn-prev-c" style="min-height:34px;padding:4px 12px;font-size:13px">← #${prevC.num}</button>` : ''}
-                  ${nextC ? `<button class="btn quiet" id="btn-next-c" style="min-height:34px;padding:4px 12px;font-size:13px">#${nextC.num} →</button>` : ''}
-                </div>
-              </div>
-            </div>
-
-            ${renderPillarCard(cur, 'c1', '1. Hastalık Bilgisi', 20, '🎤 Yüksek sesle anlat: Tanım + Etiyoloji & Risk Faktörleri + Karakteristik Bulgular + Evreler/Seyir', !!rev.c1, renderC1Body(cur.c1))}
-            ${renderPillarCard(cur, 'c2', '2. Fizyoterapi Değerlendirmesi & Özel Testler', 25, '🎤 Önce söyle & elinle göster: Anamnez/Kırmızı Bayrak + Değerlendirme Gerekçeleri + 2–3 Özel Test (Pozisyon, Tutuş, Pozitif Bulgu & Yorum)', !!rev.c2, renderC2Body(cur.c2))}
-            ${renderPillarCard(cur, 'c3', '3. FTR Planlama ve Uygulama Becerisi ★ (EN YÜKSEK AĞIRLIK)', 35, '🤲 Önce planla & sedyede/ayakta göster: Hedefler + Faz Bazlı Tedavi + Yasaklar + Hasta Pozisyonu + Terapist Ergonomisi + Stabilizasyon & Hareket Eli', !!rev.c3, renderC3Body(cur.c3))}
-            ${renderPillarCard(cur, 'c4', '4. Hasta Eğitimi, Ev Egzersiz Programı & GYA', 20, '🗣️ Hastaya anlatır gibi konuş: Sade açıklama + Dozlanmış Ev Egzersizleri (set/tekrar/süre) + GYA/Ergonomi + Semptom/Nüks Önleme', !!rev.c4, renderC4Body(cur.c4))}
-
-            <div class="panel" style="margin-bottom:var(--s4)">
-              <h3 style="margin-bottom:12px">⚡ Hoca Ek Soruları (Oral Baskı Testi)</h3>
-              <p class="small muted" style="margin:0 0 14px">Sınav formundaki <em>"Ek soru veya değerlendirme notu"</em> kutusuna hazırlan: Önce sesli yanıtla, sonra cevabı aç.</p>
-              ${(cur.ekSorular || []).map((ek, idx) => {
-                const k = cur.id + ':' + idx;
-                const open = !!revealedEk[k];
-                return `
-                  <div class="ek-soru">
-                    <p class="ek-q">Soru ${idx + 1}: ${esc(ek.soru)}</p>
-                    <button class="btn quiet ek-toggle" data-ek="${esc(k)}" style="min-height:34px;padding:4px 12px;font-size:13px">${open ? 'Cevabı Gizle' : '👁️ Model Cevabı Gör'}</button>
-                    ${open ? `<div class="ek-a"><strong>Model Yanıt:</strong> ${esc(ek.cevap)}</div>` : ''}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            ${renderRubricGrader(cur, savedScore, 'case-study')}
-          </section>
-        </div>
-      `;
-
-      // Event bindings
-      stage.querySelectorAll('[data-ft]').forEach(b => b.addEventListener('click', () => { caseFilterTier = b.dataset.ft; render(); }));
-      stage.querySelectorAll('[data-fr]').forEach(b => b.addEventListener('click', () => { caseFilterRegion = b.dataset.fr; render(); }));
-      const srch = stage.querySelector('#case-search');
-      if (srch) {
-        srch.addEventListener('input', () => {
-          caseSearch = srch.value;
-          render();
-          const newSrch = root.querySelector('#case-search');
-          if (newSrch) { newSrch.focus(); newSrch.setSelectionRange(newSrch.value.length, newSrch.value.length); }
-        });
-      }
-      stage.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => openCase(b.dataset.pick)));
-      stage.querySelector('#btn-toggle-all').addEventListener('click', () => {
-        const nextVal = !allOpen;
-        revealedPillars[cur.id] = { c1: nextVal, c2: nextVal, c3: nextVal, c4: nextVal };
-        render();
-      });
-      stage.querySelector('#btn-sim-this').addEventListener('click', () => startQuickDraw(cur.id));
-      stage.querySelector('#chk-hide-default').addEventListener('change', e => {
-        ST.prefs.hideAnswers = e.target.checked;
+      stage.querySelectorAll('[data-ai]').forEach(b => b.addEventListener('click', () => { alphaIdx = +b.dataset.ai; render(); }));
+      const pBtn = stage.querySelector('#alpha-prev');
+      const nBtn = stage.querySelector('#alpha-next');
+      const fBtn = stage.querySelector('#alpha-finish');
+      if (pBtn) pBtn.addEventListener('click', () => { alphaIdx--; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      if (nBtn) nBtn.addEventListener('click', () => { alphaIdx++; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      if (fBtn) fBtn.addEventListener('click', () => {
+        ST.alphaDone = true;
         saveState(ST);
+        activeTab = 'olgular';
+        activeCaseId = null;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       });
-      const prevBtn = stage.querySelector('#btn-prev-c');
-      const nextBtn = stage.querySelector('#btn-next-c');
-      if (prevBtn && prevC) prevBtn.addEventListener('click', () => openCase(prevC.id));
-      if (nextBtn && nextC) nextBtn.addEventListener('click', () => openCase(nextC.id));
-
-      stage.querySelectorAll('[data-reveal]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const pk = btn.dataset.reveal;
-          revealedPillars[cur.id][pk] = !revealedPillars[cur.id][pk];
-          render();
-        });
-      });
-
-      stage.querySelectorAll('.ek-toggle').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const k = btn.dataset.ek;
-          revealedEk[k] = !revealedEk[k];
-          render();
-        });
-      });
-
-      bindRubricGrader(stage, cur, savedScore, false);
     }
 
-    function renderPillarCard(c, key, title, weight, maskPrompt, isOpen, bodyHtml) {
-      return `
-        <article class="pillar-card${key === 'c3' ? ' pillar-c3' : ''}">
-          <div class="pillar-head">
-            <h3>${esc(title)} <span class="pillar-weight">${weight} puan</span></h3>
-            <button class="btn quiet" data-reveal="${key}" style="min-height:34px;padding:4px 12px;font-size:13px">${isOpen ? '🙈 Gizle' : '👁️ Kontrol Et'}</button>
+    /* ================================================================
+       ADIM 1: OLGULAR (Ferah Galeri -> Tek Adımlı Odaklı Okuma)
+       ================================================================ */
+    function renderOlgular(stage) {
+      if (!activeCaseId) {
+        renderCaseGallery(stage);
+      } else {
+        renderSingleCase(stage, CASE_MAP[activeCaseId]);
+      }
+    }
+
+    function renderCaseGallery(stage) {
+      const regions = ['all', ...Array.from(new Set(CASES.map(c => c.region)))];
+      const visible = CASES.filter(c => galleryRegion === 'all' || c.region === galleryRegion);
+      const t1 = visible.filter(c => c.tier === 1);
+      const t2 = visible.filter(c => c.tier === 2);
+
+      const renderTile = (c) => {
+        const sc = ST.scores[c.id];
+        const tot = sc ? sc.total : null;
+        const statusPill = tot != null
+          ? `<span class="osce-pill ${scoreTone(tot)}">${fmtPts(tot)} / 100</span>`
+          : ST.studied[c.id]
+            ? `<span class="osce-pill acc">İncelendi</span>`
+            : `<span class="osce-pill">Başlanmadı</span>`;
+        return `
+          <button class="case-tile" data-open="${c.id}">
+            <div class="case-tile-top">
+              <span class="small muted" style="font-weight:650">#${c.num} · ${esc(c.region)}</span>
+              ${statusPill}
+            </div>
+            <h3>${esc(c.shortTitle || c.title)}</h3>
+            <p>${esc(c.oneLiner || (c.vignette || '').slice(0, 110))}</p>
+          </button>
+        `;
+      };
+
+      stage.innerHTML = `
+        <div class="filter-row">
+          ${regions.map(rg => `<button class="chip${galleryRegion === rg ? ' active' : ''}" data-rg="${esc(rg)}">${rg === 'all' ? 'Tüm Bölgeler' : esc(rg)}</button>`).join('')}
+        </div>
+
+        ${t1.length ? `
+          <div class="gallery-head">
+            <h2>Önce bunları bitir — 10 Temel Olgu</h2>
+            <span class="small muted">Sınavda çıkma olasılığı en yüksek çekirdek olgular</span>
           </div>
-          <div class="pillar-body">
-            ${isOpen ? bodyHtml : `
-              <div class="pillar-mask">
-                <p>${esc(maskPrompt)}</p>
-                <button class="btn" data-reveal="${key}">Sesli Söyledim / Gösterdim — Kontrol Et</button>
-              </div>
-            `}
+          <div class="case-grid">${t1.map(renderTile).join('')}</div>
+        ` : ''}
+
+        ${t2.length ? `
+          <div class="gallery-head">
+            <h2>Ardından bunları ekle — 8 Kırık ve Özel Olgu</h2>
+            <span class="small muted">Üst/alt ekstremite kırıkları, servikal/bel ve tamamlayıcı olgular</span>
           </div>
-        </article>
+          <div class="case-grid">${t2.map(renderTile).join('')}</div>
+        ` : ''}
       `;
+
+      stage.querySelectorAll('[data-rg]').forEach(b => b.addEventListener('click', () => { galleryRegion = b.dataset.rg; render(); }));
+      stage.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => openCase(b.dataset.open, 0)));
     }
 
-    function renderC1Body(c1) {
+    function renderSingleCase(stage, c) {
+      const mode = ST.prefs.studyMode || 'learn'; // 'learn' | 'prova'
+      const curIdx = CASES.findIndex(x => x.id === c.id);
+      const nextCase = curIdx < CASES.length - 1 ? CASES[curIdx + 1] : null;
+      const savedScore = ST.scores[c.id] || { c1: null, c2: null, c3: null, c4: null, total: null, note: '' };
+
+      const STEPS = [
+        { k: 'c1', short: '1. Hastalık', weight: '20 puan', prompt: 'Bu hastalık nedir, neden oluşur, klinik belirtileri ve evreleri nelerdir? Önce kendi cümlelerinle anlat.' },
+        { k: 'c2', short: '2. Muayene', weight: '25 puan', prompt: 'Hastaya ne sorarsın, hangi ölçümleri neden seçersin ve hangi 2–3 özel testi nasıl uygularsın?' },
+        { k: 'c3', short: '3. Tedavi & Tutuş', weight: '35 puan', prompt: 'Hedeflerin, fazlara göre tedavin, yasak hareketlerin ve yatak başı tutuşun nedir? Elinle pozisyon göster.' },
+        { k: 'c4', short: '4. Ev Programı', weight: '20 puan', prompt: 'Hastaya sade dille ne anlatırsın, eve kaç set/tekrar egzersiz ve hangi günlük yaşam uyarlamasını verirsin?' },
+        { k: 'c5', short: '5. Puanla', weight: '0–4 Form', prompt: '' }
+      ];
+
+      const stepMeta = STEPS[caseStep] || STEPS[0];
+      const revKey = `${c.id}:${caseStep}`;
+      const isHidden = mode === 'prova' && caseStep < 4 && !provaRevealed[revKey];
+
+      let stepBody = '';
+      if (caseStep === 4) {
+        stepBody = renderRubricGrader(c, savedScore, false, nextCase);
+      } else if (isHidden) {
+        stepBody = `
+          <div class="prova-curtain">
+            <span class="osce-eyebrow">${esc(stepMeta.short)} · ${esc(stepMeta.weight)}</span>
+            <p style="margin-top:12px">${esc(stepMeta.prompt)}</p>
+            <button class="btn" id="btn-reveal-step">Sesli anlattım / gösterdim — Cevabı aç</button>
+          </div>
+        `;
+      } else if (caseStep === 0) {
+        stepBody = renderStep1(c);
+      } else if (caseStep === 1) {
+        stepBody = renderStep2(c);
+      } else if (caseStep === 2) {
+        stepBody = renderStep3(c);
+      } else if (caseStep === 3) {
+        stepBody = renderStep4(c);
+      }
+
+      stage.innerHTML = `
+        <div class="osce-narrow">
+          <div class="case-header-bar">
+            <button class="btn quiet" id="btn-back-gallery" style="min-height:38px;padding:6px 14px;font-size:14px">← Tüm Olgular</button>
+            <div class="mode-switch" role="group" aria-label="Çalışma modu">
+              <button class="${mode === 'learn' ? 'active' : ''}" data-mode="learn">Öğrenme Modu</button>
+              <button class="${mode === 'prova' ? 'active' : ''}" data-mode="prova">Prova Modu (Gizli)</button>
+            </div>
+          </div>
+
+          <div class="osce-card">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+              <span class="osce-eyebrow">Olgu ${c.num} / ${CASES.length} · ${esc(c.region)} · Tier ${c.tier}</span>
+              ${savedScore.total != null ? `<span class="osce-pill ${scoreTone(savedScore.total)}">Son Puan: ${fmtPts(savedScore.total)} / 100</span>` : ''}
+            </div>
+            <h2 style="font-size:clamp(22px,3.2vw,30px);margin:4px 0 0">${esc(c.title)}</h2>
+
+            <div class="vignette-quote">
+              <small>Sınavda Karşına Çıkacak Olgu</small>
+              ${esc(c.vignette)}
+            </div>
+
+            <div class="case-stepper" role="tablist">
+              ${STEPS.map((s, idx) => `
+                <button class="case-step-btn${idx === caseStep ? ' active' : ''}" data-step="${idx}" role="tab" aria-selected="${idx === caseStep}">
+                  <small>${esc(s.weight)}</small>
+                  <strong>${esc(s.short)}</strong>
+                </button>
+              `).join('')}
+            </div>
+
+            <div id="case-step-body">${stepBody}</div>
+
+            <div class="step-pager">
+              ${caseStep > 0
+                ? `<button class="btn quiet" id="btn-step-prev">← ${esc(STEPS[caseStep - 1].short)}</button>`
+                : `<button class="btn quiet" id="btn-back-gallery-2">← Olgu listesi</button>`}
+              <div class="row">
+                <button class="btn ghost" id="btn-sim-this" style="min-height:42px">Bu olguyla 8 dk prova</button>
+                ${caseStep < 4
+                  ? `<button class="btn" id="btn-step-next">Sonraki: ${esc(STEPS[caseStep + 1].short)} →</button>`
+                  : (nextCase ? `<button class="btn" id="btn-next-case">Sonraki Olgu (#${nextCase.num}) →</button>` : '')}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const backFn = () => { activeCaseId = null; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+      stage.querySelector('#btn-back-gallery').addEventListener('click', backFn);
+      const back2 = stage.querySelector('#btn-back-gallery-2');
+      if (back2) back2.addEventListener('click', backFn);
+
+      stage.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+        ST.prefs.studyMode = b.dataset.mode;
+        if (b.dataset.mode === 'prova') provaRevealed = {};
+        saveState(ST);
+        render();
+      }));
+
+      stage.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click', () => {
+        caseStep = +b.dataset.step;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }));
+
+      const revBtn = stage.querySelector('#btn-reveal-step');
+      if (revBtn) revBtn.addEventListener('click', () => { provaRevealed[revKey] = true; render(); });
+
+      const prevBtn = stage.querySelector('#btn-step-prev');
+      if (prevBtn) prevBtn.addEventListener('click', () => { caseStep--; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+
+      const nextBtn = stage.querySelector('#btn-step-next');
+      if (nextBtn) nextBtn.addEventListener('click', () => { caseStep++; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+
+      const ncBtn = stage.querySelector('#btn-next-case');
+      if (ncBtn && nextCase) ncBtn.addEventListener('click', () => openCase(nextCase.id, 0));
+
+      stage.querySelector('#btn-sim-this').addEventListener('click', () => startSim(c.id));
+
+      if (caseStep === 4) {
+        bindRubricGrader(stage, c, savedScore, false);
+      }
+    }
+
+    function renderStep1(c) {
+      const c1 = c.c1;
       return `
-        <div class="reading" style="max-width:none;font-size:16.5px">
-          <p><strong>Tanım:</strong> ${esc(c1.tanim)}</p>
-          <h4>Etiyoloji ve Risk Faktörleri</h4>
+        ${c.plainIntro ? `
+          <div class="plain-intro-box">
+            <div class="pi-label">Sıfırdan Anla — 20 Saniyede Mantığı</div>
+            <p>${esc(c.plainIntro)}</p>
+            ${(c.threeKeys && c.threeKeys.length) ? `
+              <div class="three-keys">${c.threeKeys.map(k => `<span>${esc(k)}</span>`).join('')}</div>
+            ` : ''}
+          </div>
+        ` : ''}
+
+        <div class="prose-block">
+          <h3>Resmi Tanım</h3>
+          <p>${esc(c1.tanim)}</p>
+
+          <h3>Etiyoloji ve Risk Faktörleri</h3>
           <ul>${(c1.etiyolojiRisk || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-          <h4>Karakteristik Semptom ve Klinik Bulgular</h4>
+
+          <h3>Karakteristik Semptom ve Bulgular</h3>
           <ul>${(c1.klinikBulgular || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-          <h4>Klinik Seyir, Evreler / Sınıflandırma</h4>
+
+          <h3>Klinik Seyir, Evreler ve Sınıflandırma</h3>
           <ul>${(c1.evrelerSeyir || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         </div>
       `;
     }
 
-    function renderC2Body(c2) {
+    function renderStep2(c) {
+      const c2 = c.c2;
       return `
-        <div class="reading" style="max-width:none;font-size:16.5px">
-          <h4 style="margin-top:0">Olguya Özgü Anamnez & Kırmızı Bayraklar</h4>
+        <div class="prose-block">
+          <h3>Anamnez ve Kırmızı Bayraklar (Hastaya Önce Ne Sorarsın?)</h3>
           <ul>${(c2.anamnezRedFlags || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
 
-          <h4>Gerekçeli Fiziksel Değerlendirme Seçimi</h4>
+          <h3>Hangi Değerlendirmeleri Neden Seçersin?</h3>
           <ul>
             ${(c2.degerlendirmeSecimi || []).map(d => `<li><strong>${esc(d.yontem)}:</strong> ${esc(d.gerekce)}</li>`).join('')}
           </ul>
 
-          <h4>Özel Ortopedik Testler (Uygulama & Klinik Yorum)</h4>
-          ${(c2.ozelTestler || []).map(t => `
-            <div class="test-mini">
-              <h4>🧪 ${esc(t.ad)}</h4>
-              <div class="test-mini-grid">
-                <div><b>Hasta Pozisyonu</b>${esc(t.pozisyon)}</div>
-                <div><b>Terapist Tutuşu & Manevra</b>${esc(t.tutus)}</div>
-                <div><b>Pozitif Bulgu & Yorum</b>${esc(t.pozitifYorum)}</div>
+          <h3>Elinle Uygulayacağın Özel Ortopedik Testler</h3>
+          <div>
+            ${(c2.ozelTestler || []).map(t => `
+              <div class="clean-test-item">
+                <h4>${esc(t.ad)}</h4>
+                <div class="clean-kv">
+                  <div><b>Hasta nasıl durur:</b> ${esc(t.pozisyon)}</div>
+                  <div><b>Elinle ne yaparsın:</b> ${esc(t.tutus)}</div>
+                  <div><b>Pozitif bulgu ve yorumu:</b> ${esc(t.pozitifYorum)}</div>
+                </div>
               </div>
-            </div>
-          `).join('')}
+            `).join('')}
+          </div>
         </div>
       `;
     }
 
-    function renderC3Body(c3) {
+    function renderStep3(c) {
+      const c3 = c.c3;
       return `
-        <div class="reading" style="max-width:none;font-size:16.5px">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:16px">
-            <div style="background:var(--paper);padding:12px 14px;border-radius:var(--r-btn);border:1px solid var(--rule-soft)">
-              <strong style="color:var(--accent);font-family:var(--f-head);font-size:14px">Kısa Dönem Hedefler</strong>
-              <ul style="margin:6px 0 0">${((c3.hedefler && c3.hedefler.kisa) || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-            </div>
-            <div style="background:var(--paper);padding:12px 14px;border-radius:var(--r-btn);border:1px solid var(--rule-soft)">
-              <strong style="color:var(--ok);font-family:var(--f-head);font-size:14px">Uzun Dönem Hedefler</strong>
-              <ul style="margin:6px 0 0">${((c3.hedefler && c3.hedefler.uzun) || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-            </div>
-          </div>
+        <div class="prose-block">
+          <h3>Rehabilitasyon Hedefleri</h3>
+          <p><strong>Kısa dönem:</strong> ${((c3.hedefler && c3.hedefler.kisa) || []).map(esc).join(' · ')}</p>
+          <p><strong>Uzun dönem:</strong> ${((c3.hedefler && c3.hedefler.uzun) || []).map(esc).join(' · ')}</p>
 
-          <h4>Faz / Evre Bazlı Tedavi Planı</h4>
+          <h3>Fazlara Göre Tedavi Planı</h3>
           ${(c3.fazlar || []).map(f => `
-            <div style="margin-bottom:10px;padding:10px 14px;border-left:3px solid var(--accent);background:var(--paper);border-radius:0 var(--r-btn) var(--r-btn) 0">
-              <strong style="font-family:var(--f-head);font-size:15px;color:var(--accent)">${esc(f.faz)}</strong>
-              <ul style="margin:6px 0 0">${(f.uygulamalar || []).map(u => `<li>${esc(u)}</li>`).join('')}</ul>
-            </div>
+            <p style="margin-bottom:6px"><strong>${esc(f.faz)}</strong></p>
+            <ul>${(f.uygulamalar || []).map(u => `<li>${esc(u)}</li>`).join('')}</ul>
           `).join('')}
 
           ${(c3.kontrendikasyonlar && c3.kontrendikasyonlar.length) ? `
-            <div class="contra-box">
-              <strong>⚠️ Kesin Kontrendikasyonlar & Güvenlik Sınırları</strong>
+            <div class="warning-strip">
+              <h4>Kesin Kontrendikasyonlar ve Güvenlik Sınırları</h4>
               <ul>${c3.kontrendikasyonlar.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
             </div>
           ` : ''}
 
-          <h4 style="margin-top:20px;color:var(--accent)">🤲 Yatak Başı Uygulama Reçeteleri (Sınavda Birebir Göster!)</h4>
+          <h3>Yatak Başı Uygulama Rehberi (Sınavda Birebir Göster)</h3>
           ${(c3.yatakBasi || []).map((yb, i) => `
-            <div class="bedside-card">
-              <h4>Uygulama ${i + 1}: ${esc(yb.teknikAdi)}</h4>
-              <div class="bedside-grid">
-                <div class="bedside-box"><label>1. Hasta Pozisyonu</label><div>${esc(yb.hastaPozisyonu)}</div></div>
-                <div class="bedside-box"><label>2. Terapist Pozisyonu & Ergonomi</label><div>${esc(yb.terapistPozisyonu)}</div></div>
-                <div class="bedside-box"><label>3. Stabilize Eden El (Sabit El)</label><div>${esc(yb.stabilizasyonEli)}</div></div>
-                <div class="bedside-box"><label>4. Hareket / Uygulama Eli</label><div>${esc(yb.hareketEli)}</div></div>
-                <div class="bedside-box span-full"><label>5. Hareket Yönlendirmesi, Dozaj & Güvenlik</label><div>${esc(yb.yonlendirmeGuvenlik)}</div></div>
-              </div>
+            <div class="bedside-guide">
+              <h4>Teknik ${i + 1}: ${esc(yb.teknikAdi)}</h4>
+              <ol class="bedside-list">
+                <li><span class="bedside-num">1</span><div><strong>Hasta Pozisyonu</strong><span>${esc(yb.hastaPozisyonu)}</span></div></li>
+                <li><span class="bedside-num">2</span><div><strong>Terapist Duruşu ve Ergonomi</strong><span>${esc(yb.terapistPozisyonu)}</span></div></li>
+                <li><span class="bedside-num">3</span><div><strong>Stabilize Eden El (Sabit El)</strong><span>${esc(yb.stabilizasyonEli)}</span></div></li>
+                <li><span class="bedside-num">4</span><div><strong>Hareket / Uygulama Eli</strong><span>${esc(yb.hareketEli)}</span></div></li>
+                <li><span class="bedside-num">5</span><div><strong>Hareket Yönlendirmesi ve Güvenlik</strong><span>${esc(yb.yonlendirmeGuvenlik)}</span></div></li>
+              </ol>
             </div>
           `).join('')}
 
           ${c3.kardesVaryant ? `
-            <div class="variant-box">
-              <strong>🔀 Kardeş Varyant / Ayırıcı Klinik Kutu: ${esc(c3.kardesVaryant.baslik)}</strong>
+            <div class="variant-note">
+              <h4>Karşılaştırmalı Ek Bilgi: ${esc(c3.kardesVaryant.baslik)}</h4>
               <ul>${(c3.kardesVaryant.icerik || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
             </div>
           ` : ''}
@@ -895,34 +628,46 @@
       `;
     }
 
-    function renderC4Body(c4) {
+    function renderStep4(c) {
+      const c4 = c.c4;
       return `
-        <div class="reading" style="max-width:none;font-size:16.5px">
-          <div style="background:var(--accent-soft);padding:12px 16px;border-radius:var(--r-btn);margin-bottom:14px">
-            <strong style="font-family:var(--f-head);font-size:13.5px;color:var(--accent);display:block;margin-bottom:4px">💬 Hasta Diliyle Örnek Açıklama</strong>
-            <em>"${esc(c4.hastaDili)}"</em>
+        <div class="prose-block">
+          <div class="plain-intro-box" style="margin-bottom:28px">
+            <div class="pi-label">Hastaya Sade Dille Böyle Anlat</div>
+            <p><em>"${esc(c4.hastaDili)}"</em></p>
           </div>
 
-          <h4>Dozlanmış Ev Egzersiz Programı</h4>
-          ${(c4.evEgzersizleri || []).map(e => `
-            <div class="dosage-item">
-              <div class="d-name">${esc(e.ad)}</div>
-              <span class="d-dose">${esc(e.doz)}</span>
-              ${e.not ? `<div class="d-note">${esc(e.not)}</div>` : ''}
-            </div>
-          `).join('')}
+          <h3>Dozlanmış Ev Egzersiz Programı</h3>
+          <div>
+            ${(c4.evEgzersizleri || []).map(e => `
+              <div class="dose-row">
+                <div class="dn">${esc(e.ad)}</div>
+                <span class="dd">${esc(e.doz)}</span>
+                ${e.not ? `<p>${esc(e.not)}</p>` : ''}
+              </div>
+            `).join('')}
+          </div>
 
-          <h4>Günlük Yaşam Aktiviteleri (GYA) & Ergonomi Uyarlamaları</h4>
+          <h3>Günlük Yaşam (GYA) ve Ergonomi Önerileri</h3>
           <ul>${(c4.gyaUyarlama || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
 
-          <h4>Semptom Yönetimi ve Tekrarları (Nüksü) Önleme</h4>
+          <h3>Semptom Yönetimi ve Tekrarı Önleme</h3>
           <ul>${(c4.semptomNuks || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+
+          <h3>Hocanın Sorabileceği Ek Sorular</h3>
+          <p class="small muted">Önce kendi cevabını düşün, sonra üstüne tıklayıp kontrol et.</p>
+          ${(c.ekSorular || []).map((ek, idx) => `
+            <details class="ek-item">
+              <summary><span>${idx + 1}. ${esc(ek.soru)}</span></summary>
+              <div class="ek-ans">${esc(ek.cevap)}</div>
+            </details>
+          `).join('')}
         </div>
       `;
     }
 
-    /* ---------------- Resmi 0–4 Rubrik Puanlayıcı (Hem Sekme 2 Hem Sekme 4) ---------------- */
-    function renderRubricGrader(caseObj, currentVal, mode) {
+    /* ---------------- Resmi 0–4 Rubrik Puanlayıcı ---------------- */
+    function renderRubricGrader(caseObj, currentVal, isSim) {
       const lv = {
         c1: currentVal.c1 != null ? currentVal.c1 : null,
         c2: currentVal.c2 != null ? currentVal.c2 : null,
@@ -932,22 +677,19 @@
       const tot = calcTotal(lv);
 
       return `
-        <div class="rubric-grader" id="rubric-grader-box">
-          <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:6px">
-            <h3 style="color:var(--accent)">📋 Resmi Değerlendirme Formu (HSBFFR89) — Öz-Puanlama</h3>
-            <span class="small muted">Ağırlık × Düzey / 4</span>
-          </div>
-          <p class="small muted" style="margin:0 0 12px">Dürüst puanla: Yalnızca adını söyledin ama tutuşu gösteremediysen Düzey 1–2 ver; böylece Radar seni doğru yönlendirir.</p>
+        <div id="rubric-grader-box">
+          <h3 style="margin-bottom:6px">Resmi Değerlendirme Formu (HSBFFR89)</h3>
+          <p class="small muted" style="margin:0 0 18px">Her kriter için 0–4 arası dürüst puan ver. Toplam 85 ve üzeri olan olgular "Hazır" sayılır.</p>
 
           ${RUBRIC.criteria.map(cr => {
             const sel = lv[cr.key];
             const pts = sel != null ? (cr.weight * sel / 4) : null;
-            const descText = sel != null && cr.levels && cr.levels[sel] ? `Düzey ${sel}: ${cr.levels[sel]}` : 'Bir düzey seç (0–4)...';
+            const desc = sel != null && cr.levels && cr.levels[sel] ? `Düzey ${sel}: ${cr.levels[sel]}` : 'Düzey seç (0–4)...';
             return `
-              <div class="rg-row" data-cr="${cr.key}">
+              <div class="rg-row">
                 <div class="rg-head">
                   <strong>${cr.no}. ${esc(cr.name)} (${cr.weight} puan)</strong>
-                  <span class="pill ${levelTone(sel) === 'none' ? '' : (levelTone(sel) === 'bad' ? 'mid' : levelTone(sel))}" id="rg-pts-${cr.key}">
+                  <span class="osce-pill ${levelTone(sel) === 'none' ? '' : levelTone(sel)}" id="rg-pts-${cr.key}">
                     ${pts != null ? fmtPts(pts) + ' / ' + cr.weight + ' p' : 'Seçilmedi'}
                   </span>
                 </div>
@@ -958,27 +700,24 @@
                     </button>
                   `).join('')}
                 </div>
-                <div class="rg-desc" id="rg-desc-${cr.key}">${esc(descText)}</div>
+                <div class="rg-desc" id="rg-desc-${cr.key}">${esc(desc)}</div>
               </div>
             `;
           }).join('')}
 
-          <div class="field" style="margin-top:14px">
-            <label for="rg-note">Ek Soru / Unuttuğum Nokta / Hoca Uyarısı Notum</label>
-            <input type="text" id="rg-note" value="${esc(currentVal.note || '')}" placeholder="Örn: Stabilizasyon elini skapulaya koymayı unuttum, tekrar bak...">
+          <div class="field" style="margin-top:18px">
+            <label for="rg-note">Kendime kısa not (unuttuğum test, tutuş veya yasak)</label>
+            <input type="text" id="rg-note" value="${esc(currentVal.note || '')}" placeholder="Örn: Stabilizasyon elini skapulaya koymayı unutma...">
           </div>
 
           <div class="rg-total-bar">
             <div>
-              <div class="small muted">Resmi Form Toplam Notu</div>
+              <div class="small muted">Toplam Sınav Puanı</div>
               <div class="rg-total-num" id="rg-total-val">${tot != null ? fmtPts(tot) + ' / 100' : '— / 100'}</div>
             </div>
-            <div class="row">
-              <span class="nb-saved" id="rg-saved-msg">Radara Kaydedildi ✓</span>
-              <button type="button" class="btn" id="rg-save-btn">
-                ${mode === 'simulator' ? '💾 Simülasyonu Kaydet ve Radara İşle' : '💾 Puanı Kaydet'}
-              </button>
-            </div>
+            <button type="button" class="btn" id="rg-save-btn">
+              ${isSim ? 'Simülasyonu Kaydet' : 'Puanı Kaydet'}
+            </button>
           </div>
         </div>
       `;
@@ -994,14 +733,7 @@
         c4: initialObj.c4 != null ? initialObj.c4 : null,
         note: initialObj.note || ''
       };
-
       const critByKey = Object.fromEntries(RUBRIC.criteria.map(c => [c.key, c]));
-
-      function refreshTotal() {
-        const tot = calcTotal(draft);
-        const totEl = box.querySelector('#rg-total-val');
-        if (totEl) totEl.textContent = tot != null ? `${fmtPts(tot)} / 100` : '— / 100';
-      }
 
       box.querySelectorAll('.rg-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -1009,14 +741,15 @@
           const v = +btn.dataset.val;
           draft[k] = v;
           if (isSim) sim.draftLevels[k] = v;
-
           box.querySelectorAll(`.rg-btn[data-key="${k}"]`).forEach(b => b.classList.toggle('selected', +b.dataset.val === v));
           const cr = critByKey[k];
-          const ptsEl = box.querySelector(`#rg-pts-${k}`);
-          if (ptsEl) ptsEl.textContent = `${fmtPts(cr.weight * v / 4)} / ${cr.weight} p`;
-          const descEl = box.querySelector(`#rg-desc-${k}`);
-          if (descEl && cr.levels && cr.levels[v]) descEl.textContent = `Düzey ${v}: ${cr.levels[v]}`;
-          refreshTotal();
+          const pEl = box.querySelector(`#rg-pts-${k}`);
+          if (pEl) pEl.textContent = `${fmtPts(cr.weight * v / 4)} / ${cr.weight} p`;
+          const dEl = box.querySelector(`#rg-desc-${k}`);
+          if (dEl && cr.levels && cr.levels[v]) dEl.textContent = `Düzey ${v}: ${cr.levels[v]}`;
+          const tot = calcTotal(draft);
+          const tEl = box.querySelector('#rg-total-val');
+          if (tEl) tEl.textContent = tot != null ? `${fmtPts(tot)} / 100` : '— / 100';
         });
       });
 
@@ -1030,15 +763,10 @@
 
       box.querySelector('#rg-save-btn').addEventListener('click', () => {
         const tot = calcTotal(draft);
-        if (tot == null) {
-          alert('Lütfen 4 değerlendirme kriterinin tamamı için 0–4 arası bir düzey seç.');
-          return;
-        }
+        if (tot == null) { alert('Lütfen 4 kriterin tamamı için 0–4 arası bir puan seç.'); return; }
         ST.scores[caseObj.id] = {
           c1: draft.c1, c2: draft.c2, c3: draft.c3, c4: draft.c4,
-          total: tot,
-          note: (draft.note || '').trim(),
-          updatedAt: Date.now()
+          total: tot, note: (draft.note || '').trim(), updatedAt: Date.now()
         };
         if (isSim) {
           ST.simHistory.unshift({
@@ -1055,24 +783,17 @@
           sim.phase = 'setup';
         }
         saveState(ST);
-        if (isSim) {
-          render();
-        } else {
-          const msg = box.querySelector('#rg-saved-msg');
-          if (msg) { msg.classList.add('show'); setTimeout(() => msg.classList.remove('show'), 1800); }
-          // Üst şerit ve yan listedeki puanı güncellemek için yeniden çiz
-          render();
-        }
+        render();
       });
     }
 
-    /* ============================================================
-       SEKME 3: ÖZEL TEST & TUTUŞ MATKAPI + KARIŞTIRILAN ÇİFTLER
-       ============================================================ */
+    /* ================================================================
+       ADIM 2: ÖZEL TESTLER & KARIŞTIRILANLAR
+       ================================================================ */
     function buildTestQueue() {
       const list = TESTS.filter(t => testRegion === 'all' || t.region === testRegion);
-      const retry = list.filter(t => ST.testMastered[t.id] !== 'ok');
-      testQueue = (retry.length ? retry : list).slice();
+      const pending = list.filter(t => ST.testMastered[t.id] !== 'ok');
+      testQueue = (pending.length ? pending : list).slice();
       for (let i = testQueue.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [testQueue[i], testQueue[j]] = [testQueue[j], testQueue[i]];
@@ -1080,357 +801,305 @@
       testFlipped = false;
     }
 
-    function renderTabTestler(stage) {
-      const testRegions = ['all', ...Array.from(new Set(TESTS.map(t => t.region)))];
-      const okCount = TESTS.filter(t => ST.testMastered[t.id] === 'ok').length;
+    function renderTestler(stage) {
+      const regions = ['all', ...Array.from(new Set(TESTS.map(t => t.region)))];
+      const okN = TESTS.filter(t => ST.testMastered[t.id] === 'ok').length;
 
       stage.innerHTML = `
-        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:var(--s4)">
+        <div class="filter-row" style="justify-content:space-between">
           <div class="row" style="gap:8px">
-            <button class="chip${testSubTab === 'drill' ? ' active' : ''}" data-st="drill">🃏 Aktif Test Kartları (${okCount}/${TESTS.length} oturdu)</button>
-            <button class="chip${testSubTab === 'list' ? ' active' : ''}" data-st="list">📋 Tüm Testler Hızlı Liste</button>
-            <button class="chip${testSubTab === 'confusions' ? ' active' : ''}" data-st="confusions">🔀 Karıştırılan Çiftler Matrisi (${CONFUSIONS.length})</button>
+            <button class="chip${testSub === 'drill' ? ' active' : ''}" data-ts="drill">Test Kartları (${okN}/${TESTS.length})</button>
+            <button class="chip${testSub === 'list' ? ' active' : ''}" data-ts="list">Tüm Liste</button>
+            <button class="chip${testSub === 'confusions' ? ' active' : ''}" data-ts="confusions">Karıştırılan Çiftler (${CONFUSIONS.length})</button>
           </div>
-          ${testSubTab === 'drill' ? `<button class="btn quiet" id="btn-reset-tests" style="min-height:34px;padding:4px 12px;font-size:13px">↺ Oturumu Sıfırla</button>` : ''}
+          ${testSub === 'drill' ? `<button class="btn quiet" id="btn-test-reset" style="min-height:36px;padding:4px 12px;font-size:13px">Kartları sıfırla</button>` : ''}
         </div>
-        <div id="test-sub-body"></div>
+        <div id="test-stage"></div>
       `;
 
-      stage.querySelectorAll('[data-st]').forEach(b => b.addEventListener('click', () => { testSubTab = b.dataset.st; render(); }));
-      const rst = stage.querySelector('#btn-reset-tests');
-      if (rst) {
-        rst.addEventListener('click', () => {
-          ST.testMastered = {};
-          saveState(ST);
-          buildTestQueue();
-          render();
-        });
-      }
+      stage.querySelectorAll('[data-ts]').forEach(b => b.addEventListener('click', () => { testSub = b.dataset.ts; render(); }));
+      const rst = stage.querySelector('#btn-test-reset');
+      if (rst) rst.addEventListener('click', () => { ST.testMastered = {}; saveState(ST); buildTestQueue(); render(); });
 
-      const body = stage.querySelector('#test-sub-body');
-      if (testSubTab === 'drill') renderTestDrill(body, testRegions);
-      else if (testSubTab === 'list') renderTestList(body, testRegions);
-      else renderConfusions(body);
+      const sub = stage.querySelector('#test-stage');
+      if (testSub === 'drill') renderTestDrill(sub, regions);
+      else if (testSub === 'list') renderTestList(sub, regions);
+      else renderConfusions(sub);
     }
 
-    function renderTestDrill(body, regions) {
+    function renderTestDrill(sub, regions) {
       if (!testQueue.length) buildTestQueue();
-      const filteredTotal = TESTS.filter(t => testRegion === 'all' || t.region === testRegion).length;
-      const filteredOk = TESTS.filter(t => (testRegion === 'all' || t.region === testRegion) && ST.testMastered[t.id] === 'ok').length;
+      const total = TESTS.filter(t => testRegion === 'all' || t.region === testRegion).length;
+      const done = TESTS.filter(t => (testRegion === 'all' || t.region === testRegion) && ST.testMastered[t.id] === 'ok').length;
       const cur = testQueue[0];
 
-      body.innerHTML = `
-        <div class="filter-bar">
+      sub.innerHTML = `
+        <div class="filter-row">
           ${regions.map(rg => `<button class="chip${testRegion === rg ? ' active' : ''}" data-trg="${esc(rg)}">${rg === 'all' ? 'Tüm Bölgeler' : esc(rg)}</button>`).join('')}
         </div>
 
-        ${!cur ? `
-          <div class="panel empty">
-            <h2>🎉 Bu bölgedeki tüm testler net oturdu!</h2>
-            <p>${filteredOk} / ${filteredTotal} özel test tamamlandı.</p>
-            <button class="btn" id="btn-drill-again">Tekrar Karıştır ve Çalış</button>
-          </div>
-        ` : `
-          <div class="drill-card">
-            <div class="row" style="justify-content:space-between;margin-bottom:8px">
-              <span class="osce-badge soft">${esc(cur.region)}</span>
-              <span class="small muted">Kuyrukta ${testQueue.length} test · Oturdu: ${filteredOk}/${filteredTotal}</span>
+        <div class="drill-stage">
+          ${!cur ? `
+            <div class="osce-card" style="text-align:center">
+              <h2>Bu bölgedeki tüm testler tamamlandı</h2>
+              <p class="muted" style="margin:10px 0 24px">${done} / ${total} test oturdu.</p>
+              <button class="btn" id="btn-drill-restart">Tekrar Karıştır</button>
             </div>
-            <div class="bar" style="margin-bottom:20px"><i style="width:${filteredTotal ? Math.round(filteredOk / filteredTotal * 100) : 0}%"></i></div>
+          ` : `
+            <div class="osce-card">
+              <div class="row" style="justify-content:space-between;margin-bottom:10px">
+                <span class="osce-eyebrow">${esc(cur.region)}</span>
+                <span class="small muted">Oturdu: ${done}/${total} · Kalan: ${testQueue.length}</span>
+              </div>
+              <div class="bar" style="margin-bottom:20px"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div>
 
-            <div class="drill-card-front">
-              <div class="small muted">Önce zihninde/elinle yap: Hasta pozisyonu + Tutuşun + Pozitif bulgu ne?</div>
-              <h2>${esc(cur.name)}</h2>
-              <p><strong>Hedef Yapı / Patoloji:</strong> ${esc(cur.target)}</p>
+              <div class="drill-front">
+                <span class="small muted">Önce zihninde canlandır: Hasta nasıl durur, elinle ne yaparsın, pozitif bulgu nedir?</span>
+                <h2>${esc(cur.name)}</h2>
+                <p>${esc(cur.target)}</p>
+              </div>
+
+              ${!testFlipped ? `
+                <div class="flash-actions" style="margin-top:28px">
+                  <button class="btn" id="btn-flip">Pozisyonu ve tutuşu göster</button>
+                </div>
+              ` : `
+                <div class="drill-details">
+                  <div><label>Hasta Pozisyonu</label><div>${esc(cur.patientPos)}</div></div>
+                  <div><label>Terapist Tutuşu ve Manevra</label><div>${esc(cur.therapistGrip)}</div></div>
+                  <div><label>Pozitif Bulgu ve Yorum</label><div>${esc(cur.positiveSign)}</div></div>
+                  <div class="variant-note" style="margin-top:4px"><h4 style="margin-bottom:4px">Sınavda Dikkat Edilecek Nokta</h4><div style="font-family:var(--f-read);font-size:16px">${esc(cur.examPitfall)}</div></div>
+                </div>
+                <div class="flash-actions" style="margin-top:28px">
+                  <button class="btn quiet" id="btn-t-retry">Tekrar gelsin</button>
+                  <button class="btn" id="btn-t-ok">Oturdu</button>
+                </div>
+              `}
             </div>
-
-            ${!testFlipped ? `
-              <div class="flash-actions">
-                <button class="btn" id="btn-flip-test">🤲 Pozisyonu, Tutuşu & Pozitif Bulguyu Göster</button>
-              </div>
-            ` : `
-              <div class="drill-reveal-grid">
-                <div class="drill-box"><b>1. Hasta Pozisyonu</b><div>${esc(cur.patientPos)}</div></div>
-                <div class="drill-box"><b>2. Terapist Tutuşu & Uygulama Manevrası</b><div>${esc(cur.therapistGrip)}</div></div>
-                <div class="drill-box"><b>3. Pozitif Bulgu & Klinik Yorumu</b><div>${esc(cur.positiveSign)}</div></div>
-                <div class="drill-box pitfall"><b>⚠️ Sınavda Yapılan Klasik Hata / Püf Nokta</b><div>${esc(cur.examPitfall)}</div></div>
-              </div>
-              <div class="flash-actions">
-                <button class="btn quiet" id="btn-test-retry">🔁 Karıştırıyorum (Tekrar Gelsin)</button>
-                <button class="btn" id="btn-test-ok">✅ Net Oturdu</button>
-              </div>
-            `}
-          </div>
-        `}
+          `}
+        </div>
       `;
 
-      body.querySelectorAll('[data-trg]').forEach(b => b.addEventListener('click', () => {
-        testRegion = b.dataset.trg;
-        buildTestQueue();
-        render();
-      }));
-
-      const again = body.querySelector('#btn-drill-again');
-      if (again) again.addEventListener('click', () => { buildTestQueue(); render(); });
-
-      const flipBtn = body.querySelector('#btn-flip-test');
-      if (flipBtn) flipBtn.addEventListener('click', () => { testFlipped = true; render(); });
-
-      const retryBtn = body.querySelector('#btn-test-retry');
-      if (retryBtn && cur) {
-        retryBtn.addEventListener('click', () => {
-          ST.testMastered[cur.id] = 'retry';
-          saveState(ST);
-          const item = testQueue.shift();
-          const insertAt = Math.min(testQueue.length, 3);
-          testQueue.splice(insertAt, 0, item);
-          testFlipped = false;
-          render();
-        });
-      }
-
-      const okBtn = body.querySelector('#btn-test-ok');
-      if (okBtn && cur) {
-        okBtn.addEventListener('click', () => {
-          ST.testMastered[cur.id] = 'ok';
-          saveState(ST);
-          testQueue.shift();
-          testFlipped = false;
-          render();
-        });
-      }
+      sub.querySelectorAll('[data-trg]').forEach(b => b.addEventListener('click', () => { testRegion = b.dataset.trg; buildTestQueue(); render(); }));
+      const re = sub.querySelector('#btn-drill-restart');
+      if (re) re.addEventListener('click', () => { buildTestQueue(); render(); });
+      const fl = sub.querySelector('#btn-flip');
+      if (fl) fl.addEventListener('click', () => { testFlipped = true; render(); });
+      const rt = sub.querySelector('#btn-t-retry');
+      if (rt && cur) rt.addEventListener('click', () => {
+        ST.testMastered[cur.id] = 'retry'; saveState(ST);
+        const item = testQueue.shift(); testQueue.splice(Math.min(testQueue.length, 3), 0, item);
+        testFlipped = false; render();
+      });
+      const ok = sub.querySelector('#btn-t-ok');
+      if (ok && cur) ok.addEventListener('click', () => {
+        ST.testMastered[cur.id] = 'ok'; saveState(ST);
+        testQueue.shift(); testFlipped = false; render();
+      });
     }
 
-    function renderTestList(body, regions) {
+    function renderTestList(sub, regions) {
       const list = TESTS.filter(t => testRegion === 'all' || t.region === testRegion);
-      body.innerHTML = `
-        <div class="filter-bar">
-          ${regions.map(rg => `<button class="chip${testRegion === rg ? ' active' : ''}" data-lrg="${esc(rg)}">${rg === 'all' ? 'Tüm Bölgeler (' + TESTS.length + ')' : esc(rg)}</button>`).join('')}
+      sub.innerHTML = `
+        <div class="filter-row">
+          ${regions.map(rg => `<button class="chip${testRegion === rg ? ' active' : ''}" data-lrg="${esc(rg)}">${rg === 'all' ? 'Tüm Bölgeler' : esc(rg)}</button>`).join('')}
         </div>
-        <div class="panel">
-          ${list.map(t => `
-            <div class="test-mini">
-              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-                <h4 style="margin:0">${esc(t.name)} <span class="small muted" style="font-weight:500">· ${esc(t.target)}</span></h4>
-                <span class="osce-badge ${ST.testMastered[t.id] === 'ok' ? 'ok' : 'soft'}">${esc(t.region)}${ST.testMastered[t.id] === 'ok' ? ' ✓' : ''}</span>
+        <div class="osce-narrow">
+          <div class="osce-card">
+            ${list.map(t => `
+              <div class="clean-test-item">
+                <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
+                  <h4 style="margin:0">${esc(t.name)}</h4>
+                  <span class="osce-pill ${ST.testMastered[t.id] === 'ok' ? 'ok' : ''}">${esc(t.region)}</span>
+                </div>
+                <div class="clean-kv">
+                  <div><b>Hedef:</b> ${esc(t.target)}</div>
+                  <div><b>Hasta:</b> ${esc(t.patientPos)}</div>
+                  <div><b>Tutuş:</b> ${esc(t.therapistGrip)}</div>
+                  <div><b>Pozitif:</b> ${esc(t.positiveSign)}</div>
+                </div>
               </div>
-              <div class="test-mini-grid">
-                <div><b>Hasta Pozisyonu</b>${esc(t.patientPos)}</div>
-                <div><b>Terapist Tutuşu</b>${esc(t.therapistGrip)}</div>
-                <div><b>Pozitif Bulgu</b>${esc(t.positiveSign)}</div>
-                <div><b>⚠️ Püf Nokta</b>${esc(t.examPitfall)}</div>
-              </div>
-            </div>
-          `).join('')}
+            `).join('')}
+          </div>
         </div>
       `;
-      body.querySelectorAll('[data-lrg]').forEach(b => b.addEventListener('click', () => { testRegion = b.dataset.lrg; render(); }));
+      sub.querySelectorAll('[data-lrg]').forEach(b => b.addEventListener('click', () => { testRegion = b.dataset.lrg; render(); }));
     }
 
-    function renderConfusions(body) {
-      const cRegs = ['all', ...Array.from(new Set(CONFUSIONS.map(x => x.region)))];
+    function renderConfusions(sub) {
+      const regs = ['all', ...Array.from(new Set(CONFUSIONS.map(x => x.region)))];
       const list = CONFUSIONS.filter(x => confRegion === 'all' || x.region === confRegion);
-      body.innerHTML = `
-        <div class="filter-bar">
-          ${cRegs.map(rg => `<button class="chip${confRegion === rg ? ' active' : ''}" data-crg="${esc(rg)}">${rg === 'all' ? 'Tüm Matrisler (' + CONFUSIONS.length + ')' : esc(rg)}</button>`).join('')}
+      sub.innerHTML = `
+        <div class="filter-row">
+          ${regs.map(rg => `<button class="chip${confRegion === rg ? ' active' : ''}" data-crg="${esc(rg)}">${rg === 'all' ? 'Tümü' : esc(rg)}</button>`).join('')}
         </div>
         ${list.map(cf => `
-          <div class="panel" style="margin-bottom:var(--s4)">
-            <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:6px">
-              <h3 style="color:var(--accent)">${esc(cf.title)}</h3>
-              <span class="osce-badge soft">${esc(cf.region)}</span>
+          <div class="osce-card">
+            <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
+              <h3 style="margin:0;color:var(--accent)">${esc(cf.title)}</h3>
+              <span class="osce-pill">${esc(cf.region)}</span>
             </div>
-            ${cf.subtitle ? `<p class="small muted" style="margin:0 0 12px">${esc(cf.subtitle)}</p>` : ''}
-            <div class="radar-wrap">
-              <table class="radar-table">
+            ${cf.subtitle ? `<p class="small muted" style="margin:0 0 18px">${esc(cf.subtitle)}</p>` : ''}
+            <div class="clean-table-wrap">
+              <table class="clean-table">
                 <thead><tr>${(cf.columns || []).map(col => `<th>${esc(col)}</th>`).join('')}</tr></thead>
                 <tbody>
-                  ${(cf.rows || []).map(row => `<tr>${row.map((cell, ci) => `<td style="${ci === 0 ? 'font-weight:700;color:var(--ink)' : 'font-family:var(--f-read)'}">${esc(cell)}</td>`).join('')}</tr>`).join('')}
+                  ${(cf.rows || []).map(row => `<tr>${row.map((cell, ci) => `<td style="${ci === 0 ? 'font-weight:700' : 'font-family:var(--f-read)'}">${esc(cell)}</td>`).join('')}</tr>`).join('')}
                 </tbody>
               </table>
             </div>
           </div>
         `).join('')}
       `;
-      body.querySelectorAll('[data-crg]').forEach(b => b.addEventListener('click', () => { confRegion = b.dataset.crg; render(); }));
+      sub.querySelectorAll('[data-crg]').forEach(b => b.addEventListener('click', () => { confRegion = b.dataset.crg; render(); }));
     }
 
-    /* ============================================================
-       SEKME 4: CANLI 8 DAKİKALIK OSCE SINAV SİMÜLATÖRÜ
-       ============================================================ */
-    function renderTabSimulator(stage) {
+    /* ================================================================
+       ADIM 3: SAKİN 8 DK SINAV PROVASI (OSCE SİMÜLATÖRÜ)
+       ================================================================ */
+    function renderSimulator(stage) {
       if (sim.phase === 'setup') {
         const hist = ST.simHistory || [];
         stage.innerHTML = `
-          <div class="panel" style="margin-bottom:var(--s4)">
-            <span class="osce-badge">Canlı Sözlü + Uygulama Provası</span>
-            <h2 style="margin-top:8px">🎯 8 Dakikalık OSCE Sınav Simülatörü</h2>
-            <p class="lede" style="font-size:16px;margin-top:6px">
-              Sınav odasında olduğu gibi ekrana yalnızca <strong>Olgu Adı ve Klinik Senaryo</strong> gelir. Önce yüksek sesle anlat ve elinle/yastıkla uygula; süre bitince resmi <strong>HSBFFR89 (20-25-35-20)</strong> formuyla kendini puanla.
-            </p>
+          <div class="osce-narrow">
+            <div class="osce-card">
+              <span class="osce-eyebrow">Canlı Sınav Provası</span>
+              <h2 style="margin-top:8px">8 Dakikalık OSCE Simülatörü</h2>
+              <p class="alpha-lead" style="margin-bottom:24px">
+                Olguları öğrendikten sonra kendini burada dene. Ekrana yalnızca olgu kartı gelir; yüksek sesle anlatıp elinle uygula, ardından resmi formla puanla.
+              </p>
 
-            <div class="form-grid" style="margin-top:20px">
-              <div class="field">
-                <label for="sim-pool">Çekiliş Havuzu</label>
-                <select id="sim-pool">
-                  <option value="all"${sim.pool === 'all' ? ' selected' : ''}>Tüm 18 Olgu (Tam Sınav)</option>
-                  <option value="t1"${sim.pool === 't1' ? ' selected' : ''}>Yalnızca Tier 1 Çekirdek (10 Olgu)</option>
-                  <option value="weak"${sim.pool === 'weak' ? ' selected' : ''}>Zayıf / Çalışılmamış Olgular (&lt;85)</option>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="sim-pool">Hangi olgulardan çekilsin?</label>
+                  <select id="sim-pool">
+                    <option value="t1"${sim.pool === 't1' ? ' selected' : ''}>Öncelikli 10 Temel Olgu (Tier 1)</option>
+                    <option value="all"${sim.pool === 'all' ? ' selected' : ''}>Tüm 18 Olgu</option>
+                    <option value="weak"${sim.pool === 'weak' ? ' selected' : ''}>Henüz &lt;85 Olan Olgular</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sim-dur">Süre</label>
+                  <select id="sim-dur">
+                    <option value="480:60"${sim.modeSec === 480 ? ' selected' : ''}>Resmi — 1 dk Hazırlık + 7 dk Sunum</option>
+                    <option value="300:0"${sim.modeSec === 300 ? ' selected' : ''}>Hızlı — 5 dk</option>
+                    <option value="0:0"${sim.modeSec === 0 ? ' selected' : ''}>Süresiz</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field" style="margin-top:16px">
+                <label for="sim-pick">Veya belirli bir olgu seç</label>
+                <select id="sim-pick">
+                  <option value="">Rastgele Kura Çek</option>
+                  ${CASES.map(c => `<option value="${c.id}">#${c.num} ${esc(c.shortTitle || c.title)} (Tier ${c.tier})</option>`).join('')}
                 </select>
               </div>
-              <div class="field">
-                <label for="sim-dur">Süre Modu</label>
-                <select id="sim-dur">
-                  <option value="480:60"${sim.modeSec === 480 ? ' selected' : ''}>Resmi OSCE — 1 dk Hazırlık + 7 dk Sınav</option>
-                  <option value="300:0"${sim.modeSec === 300 ? ' selected' : ''}>Hızlı Tur — 5 dk Direkt Başla</option>
-                  <option value="0:0"${sim.modeSec === 0 ? ' selected' : ''}>Süresiz Serbest Prova</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="sim-pick-case">Veya Belirli Olgu Seç (İsteğe Bağlı)</label>
-                <select id="sim-pick-case">
-                  <option value="">🎲 Rastgele Kura Çek</option>
-                  ${CASES.map(c => `<option value="${c.id}">#${c.num} ${esc(c.shortTitle || c.title)} (T${c.tier})</option>`).join('')}
-                </select>
+
+              <div style="margin-top:26px">
+                <button class="btn" id="btn-sim-go" style="padding:12px 26px;font-size:16px">Kura Çek ve Başlat</button>
               </div>
             </div>
 
-            <div class="row" style="margin-top:20px">
-              <button class="btn" id="btn-sim-start" style="font-size:16px;padding:12px 24px">🎲 Olgu Kurası Çek ve Sınavı Başlat</button>
-            </div>
-          </div>
-
-          <div class="panel">
-            <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:12px">
-              <h3>Simülasyon Geçmişin (${hist.length} deneme)</h3>
-              ${hist.length ? `<button class="btn quiet" id="btn-clear-hist" style="min-height:32px;padding:3px 10px;font-size:12.5px">Geçmişi Temizle</button>` : ''}
-            </div>
-            ${!hist.length ? `<p class="muted" style="margin:0">Henüz canlı simülasyon yapmadın. En az 5 kör çekiliş hedefle!</p>` : `
-              <div class="radar-wrap">
-                <table class="radar-table">
-                  <thead><tr><th>Saat</th><th>Olgu</th><th>C1/C2/C3/C4</th><th>Süre</th><th>Not</th></tr></thead>
-                  <tbody>
-                    ${hist.map(h => `
-                      <tr>
-                        <td class="small muted">${fmtTimeShort(h.at)}</td>
-                        <td><strong>${esc(h.caseTitle)}</strong>${h.usedHint ? ' <span class="osce-badge warn" style="font-size:10px">İpucu</span>' : ''}${h.note ? `<div class="small muted">${esc(h.note)}</div>` : ''}</td>
-                        <td class="small">${h.levels.c1}/${h.levels.c2}/${h.levels.c3}/${h.levels.c4}</td>
-                        <td class="small muted">${fmtClock(h.secondsUsed || 0)}</td>
-                        <td><span class="radar-cell ${scoreTone(h.score)}">${fmtPts(h.score)}</span></td>
-                      </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+            ${hist.length ? `
+              <div class="osce-card">
+                <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:16px">
+                  <h3 style="margin:0">Geçmiş Denemelerin (${hist.length})</h3>
+                  <button class="btn quiet" id="btn-clear-hist" style="min-height:34px;padding:4px 12px;font-size:13px">Temizle</button>
+                </div>
+                <div class="clean-table-wrap">
+                  <table class="clean-table">
+                    <thead><tr><th>Saat</th><th>Olgu</th><th>Düzeyler</th><th>Puan</th></tr></thead>
+                    <tbody>
+                      ${hist.map(h => `
+                        <tr>
+                          <td class="small muted">${fmtTimeShort(h.at)}</td>
+                          <td><strong>${esc(h.caseTitle)}</strong>${h.usedHint ? ' <span class="osce-pill mid">İpucu</span>' : ''}</td>
+                          <td class="small">${h.levels.c1}/${h.levels.c2}/${h.levels.c3}/${h.levels.c4}</td>
+                          <td><span class="radar-cell ${scoreTone(h.score)}">${fmtPts(h.score)}</span></td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            `}
+            ` : ''}
           </div>
         `;
 
         stage.querySelector('#sim-pool').addEventListener('change', e => { sim.pool = e.target.value; });
         stage.querySelector('#sim-dur').addEventListener('change', e => {
-          const [mSec, pSec] = e.target.value.split(':').map(Number);
-          sim.modeSec = mSec;
-          sim.prepSec = pSec;
+          const [m, p] = e.target.value.split(':').map(Number);
+          sim.modeSec = m; sim.prepSec = p;
         });
-        stage.querySelector('#btn-sim-start').addEventListener('click', () => {
-          const specific = stage.querySelector('#sim-pick-case').value || null;
-          startQuickDraw(specific);
-        });
+        stage.querySelector('#btn-sim-go').addEventListener('click', () => startSim(stage.querySelector('#sim-pick').value || null));
         const clr = stage.querySelector('#btn-clear-hist');
-        if (clr) {
-          clr.addEventListener('click', () => {
-            if (confirm('Simülasyon geçmişi silinsin mi? (Radar puanların korunur)')) {
-              ST.simHistory = [];
-              saveState(ST);
-              render();
-            }
-          });
-        }
+        if (clr) clr.addEventListener('click', () => { ST.simHistory = []; saveState(ST); render(); });
         return;
       }
 
       const c = sim.caseObj;
       if (sim.phase === 'running') {
-        const paceIdx = getSimPacingIndex();
+        const pIdx = getSimPacingIndex();
         stage.innerHTML = `
-          <div class="panel">
-            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px">
-              <div>
-                <span class="osce-badge ${c.tier === 1 ? 't1' : 't2'}">Sınav Kurası · Tier ${c.tier} · ${esc(c.region)}</span>
-                <h2 style="margin-top:6px">Olgu #${c.num}: ${esc(c.title)}</h2>
-              </div>
-              <div style="text-align:right">
-                <div class="sim-clock${sim.modeSec > 0 && sim.remainingSec <= 60 ? ' urgent' : ''}" id="sim-clock-val">
-                  ${sim.modeSec > 0 ? fmtClock(sim.remainingSec) : fmtClock(sim.elapsedSec)}
+          <div class="osce-narrow">
+            <div class="osce-card">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <div>
+                  <span class="osce-eyebrow">Olgu #${c.num} · ${esc(c.region)}</span>
+                  <h2 style="margin-top:6px">${esc(c.title)}</h2>
                 </div>
-                <div class="small muted">${sim.modeSec > 0 ? 'Kalan süre' : 'Geçen süre'}</div>
+                <div style="text-align:right">
+                  <div class="sim-clock${sim.modeSec > 0 && sim.remainingSec <= 60 ? ' urgent' : ''}" id="sim-clock-val">
+                    ${sim.modeSec > 0 ? fmtClock(sim.remainingSec) : fmtClock(sim.elapsedSec)}
+                  </div>
+                  <div class="small muted">${sim.modeSec > 0 ? 'Kalan süre' : 'Geçen süre'}</div>
+                </div>
               </div>
-            </div>
 
-            <div class="vignette-card">
-              <small>📋 Hocanın Verdiği Olgu</small>
-              ${esc(c.vignette)}
-            </div>
+              <div class="vignette-quote">
+                <small>Olgu Kartı</small>
+                ${esc(c.vignette)}
+              </div>
 
-            <div class="notice info" style="margin:0 0 12px;font-size:14.5px">
-              <strong>Şu anki odak:</strong> <span id="sim-phase-label">Sesli anlat ve ellerinle pozisyon/tutuş göster!</span>
-            </div>
+              <div class="phase-track">
+                <div class="phase-step${pIdx === 1 ? ' active' : pIdx > 1 ? ' done' : ''}">1. Hastalık<br><small>20 puan</small></div>
+                <div class="phase-step${pIdx === 2 ? ' active' : pIdx > 2 ? ' done' : ''}">2. Değerlendirme<br><small>25 puan</small></div>
+                <div class="phase-step${pIdx === 3 ? ' active' : pIdx > 3 ? ' done' : ''}">3. Plan &amp; Tutuş<br><small>35 puan</small></div>
+                <div class="phase-step${pIdx === 4 ? ' active' : ''}">4. Ev Programı<br><small>20 puan</small></div>
+              </div>
 
-            <div class="phase-track">
-              <div class="phase-step${paceIdx === 1 ? ' active' : paceIdx > 1 ? ' done' : ''}">1. Hastalık (20p)<br><small>~1 dk</small></div>
-              <div class="phase-step${paceIdx === 2 ? ' active' : paceIdx > 2 ? ' done' : ''}">2. Değerl. & Test (25p)<br><small>~1.5 dk</small></div>
-              <div class="phase-step${paceIdx === 3 ? ' active' : paceIdx > 3 ? ' done' : ''}">3. Plan & Uygulama (35p)<br><small>~3 dk ★</small></div>
-              <div class="phase-step${paceIdx === 4 ? ' active' : ''}">4. Ev Programı (20p)<br><small>~1.5 dk</small></div>
-            </div>
+              <div class="blank-cues">
+                <div class="blank-cue"><h4>1. Hastalık Bilgisi (20p)</h4><ul><li>Tanım ve etiyoloji</li><li>Karakteristik bulgular ve evreler</li></ul></div>
+                <div class="blank-cue"><h4>2. Değerlendirme (25p)</h4><ul><li>Anamnez ve kırmızı bayraklar</li><li>2–3 özel test: pozisyon, tutuş, yorum</li></ul></div>
+                <div class="blank-cue"><h4>3. Plan ve Uygulama (35p)</h4><ul><li>Hedefler, fazlar ve yasaklar</li><li>Hasta/terapist duruşu, sabit el, hareket eli</li></ul></div>
+                <div class="blank-cue"><h4>4. Ev Programı (20p)</h4><ul><li>Sade açıklama ve dozlu ev egzersizi</li><li>GYA uyarlaması ve tekrar önleme</li></ul></div>
+              </div>
 
-            <div class="blank-cues">
-              <div class="blank-cue">
-                <h4>1. Hastalık Bilgisi (20p)</h4>
-                <ul><li>Tanım?</li><li>Etiyoloji & Risk faktörleri?</li><li>Karakteristik bulgular & Evreler?</li></ul>
-              </div>
-              <div class="blank-cue">
-                <h4>2. Değerlendirme (25p)</h4>
-                <ul><li>Anamnez & Kırmızı bayraklar?</li><li>Ölçüm seçimi & gerekçesi?</li><li>2–3 Özel test: Pozisyon + Tutuş + Pozitif bulgu?</li></ul>
-              </div>
-              <div class="blank-cue" style="border-color:var(--accent)">
-                <h4>3. Plan & Uygulama (35p ★)</h4>
-                <ul><li>Kısa/uzun hedefler & fazlar?</li><li>Kontrendikasyonlar / yasaklar?</li><li>Hasta & terapist pozisyonu?</li><li>Stabilizasyon eli + Hareket eli + Güvenlik?</li></ul>
-              </div>
-              <div class="blank-cue">
-                <h4>4. Eğitim & Ev Programı (20p)</h4>
-                <ul><li>Hasta diliyle açıklama?</li><li>Dozlanmış ev egzersizi (set×tekrar×süre)?</li><li>GYA uyarlaması & nüks önleme?</li></ul>
-              </div>
-            </div>
+              ${sim.usedHint ? `<div class="variant-note" style="margin-top:0"><h4>İpucu</h4><div style="font-family:var(--f-read);font-size:16px">${esc(c.hint)}</div></div>` : ''}
 
-            ${sim.usedHint ? `
-              <div class="notice" style="margin:12px 0">
-                <strong>💡 Acil İpucu (Kullanıldı):</strong> ${esc(c.hint)}
-              </div>
-            ` : ''}
+              ${sim.askedEk ? `
+                <div class="plain-intro-box" style="margin:20px 0 0">
+                  <div class="pi-label">Hoca Ek Soru Soruyor</div>
+                  <p>${esc(sim.askedEk.soru)}</p>
+                </div>
+              ` : ''}
 
-            ${sim.askedEk ? `
-              <div class="ek-soru" style="border-color:var(--accent);background:var(--accent-soft)">
-                <div class="small" style="font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:4px">🎤 Hoca Sürpriz Ek Soru Soruyor:</div>
-                <p class="ek-q" style="margin:0">${esc(sim.askedEk.soru)}</p>
-                <div class="small muted" style="margin-top:6px">Önce sesli yanıtla; model cevabı puanlama ekranında açılacak.</div>
-              </div>
-            ` : ''}
-
-            <div class="row" style="justify-content:space-between;margin-top:20px">
-              <div class="row">
-                <button class="btn quiet" id="btn-sim-pause">${sim.paused ? '▶ Devam Et' : '⏸ Duraklat'}</button>
-                <button class="btn quiet" id="btn-sim-hint" ${sim.usedHint ? 'disabled' : ''}>💡 Acil İpucu</button>
-                <button class="btn ghost" id="btn-sim-ek">🎤 Hoca Ek Sorusu Çek</button>
-              </div>
-              <div class="row">
-                <button class="btn quiet" id="btn-sim-cancel">İptal</button>
-                <button class="btn" id="btn-sim-finish">✅ Bitir & Resmi Formla Puanla</button>
+              <div class="step-pager">
+                <div class="row">
+                  <button class="btn quiet" id="btn-sim-pause">${sim.paused ? 'Devam et' : 'Duraklat'}</button>
+                  <button class="btn quiet" id="btn-sim-hint" ${sim.usedHint ? 'disabled' : ''}>İpucu al</button>
+                  <button class="btn ghost" id="btn-sim-ek">Hoca ek sorusu</button>
+                </div>
+                <div class="row">
+                  <button class="btn quiet" id="btn-sim-cancel">İptal</button>
+                  <button class="btn" id="btn-sim-end">Bitir ve Puanla</button>
+                </div>
               </div>
             </div>
           </div>
         `;
 
-        updateClockDom();
         stage.querySelector('#btn-sim-pause').addEventListener('click', () => { sim.paused = !sim.paused; render(); });
         stage.querySelector('#btn-sim-hint').addEventListener('click', () => { sim.usedHint = true; render(); });
         stage.querySelector('#btn-sim-ek').addEventListener('click', () => {
@@ -1439,48 +1108,163 @@
           render();
         });
         stage.querySelector('#btn-sim-cancel').addEventListener('click', () => { clearActiveTimer(); sim.phase = 'setup'; render(); });
-        stage.querySelector('#btn-sim-finish').addEventListener('click', () => { clearActiveTimer(); sim.phase = 'grading'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+        stage.querySelector('#btn-sim-end').addEventListener('click', () => { clearActiveTimer(); sim.phase = 'grading'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
         return;
       }
 
       // GRADING PHASE
       stage.innerHTML = `
-        <div class="panel" style="margin-bottom:var(--s4)">
-          <div class="row" style="justify-content:space-between;align-items:baseline">
-            <div>
-              <span class="osce-badge ok">Sınav Bitti · Süre: ${fmtClock(sim.elapsedSec)}${sim.usedHint ? ' · İpucu Kullanıldı' : ''}</span>
-              <h2 style="margin-top:6px">Olgu #${c.num}: ${esc(c.title)} — Resmi Form Değerlendirmesi</h2>
+        <div class="osce-narrow">
+          <div class="osce-card">
+            <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:12px">
+              <div>
+                <span class="osce-eyebrow">Sınav Bitti · Süre ${fmtClock(sim.elapsedSec)}</span>
+                <h2 style="margin-top:6px">Olgu #${c.num}: ${esc(c.title)}</h2>
+              </div>
+              <button class="btn quiet" id="btn-sim-again">Yeni Kura Çek</button>
             </div>
-            <button class="btn quiet" id="btn-sim-new">🎲 Yeni Kura Çek</button>
+
+            ${sim.askedEk ? `
+              <div class="plain-intro-box" style="margin:20px 0 24px">
+                <div class="pi-label">Sorulan Hoca Ek Sorusu ve Model Yanıtı</div>
+                <p style="font-weight:600;margin-bottom:8px">${esc(sim.askedEk.soru)}</p>
+                <p>${esc(sim.askedEk.cevap)}</p>
+              </div>
+            ` : ''}
+
+            ${renderRubricGrader(c, Object.assign({}, sim.draftLevels, { note: sim.draftNote }), true)}
           </div>
-          <p class="small muted" style="margin:6px 0 0">Aşağıdan model cevabı kontrol et, ardından resmi <strong>HSBFFR89</strong> rubriğiyle kendi performansını 0–4 arası puanla.</p>
-        </div>
 
-        ${sim.askedEk ? `
-          <div class="panel" style="margin-bottom:var(--s4);border-color:var(--accent)">
-            <h3 style="color:var(--accent);margin-bottom:8px">🎤 Sorulan Hoca Ek Sorusu & Model Cevabı</h3>
-            <p style="font-weight:650;margin:0 0 8px">${esc(sim.askedEk.soru)}</p>
-            <div class="ek-a" style="margin:0">${esc(sim.askedEk.cevap)}</div>
+          <div class="osce-card">
+            <h3 style="margin:0 0 18px">Model Cevap Kontrolü</h3>
+            <details open class="ek-item"><summary><span>1. Hastalık Bilgisi (20 puan)</span></summary><div style="padding-top:16px">${renderStep1(c)}</div></details>
+            <details class="ek-item"><summary><span>2. Değerlendirme ve Özel Testler (25 puan)</span></summary><div style="padding-top:16px">${renderStep2(c)}</div></details>
+            <details class="ek-item"><summary><span>3. Tedavi Planı ve Yatak Başı Tutuş (35 puan)</span></summary><div style="padding-top:16px">${renderStep3(c)}</div></details>
+            <details class="ek-item"><summary><span>4. Hasta Eğitimi ve Ev Programı (20 puan)</span></summary><div style="padding-top:16px">${renderStep4(c)}</div></details>
           </div>
-        ` : ''}
-
-        ${renderRubricGrader(c, Object.assign({}, sim.draftLevels, { note: sim.draftNote }), 'simulator')}
-
-        <div class="section-title" style="margin-top:32px">
-          <h2>Model Cevap Karşılaştırması</h2>
-          <span class="small muted">Eksik bıraktığın adımları hemen kontrol et</span>
         </div>
-        ${renderPillarCard(c, 'c1', '1. Hastalık Bilgisi', 20, '', true, renderC1Body(c.c1))}
-        ${renderPillarCard(c, 'c2', '2. Fizyoterapi Değerlendirmesi & Özel Testler', 25, '', true, renderC2Body(c.c2))}
-        ${renderPillarCard(c, 'c3', '3. FTR Planlama ve Uygulama Becerisi ★', 35, '', true, renderC3Body(c.c3))}
-        ${renderPillarCard(c, 'c4', '4. Hasta Eğitimi, Ev Programı & GYA', 20, '', true, renderC4Body(c.c4))}
       `;
 
-      stage.querySelector('#btn-sim-new').addEventListener('click', () => startQuickDraw(null));
+      stage.querySelector('#btn-sim-again').addEventListener('click', () => startSim(null));
       bindRubricGrader(stage, c, Object.assign({}, sim.draftLevels, { note: sim.draftNote }), true);
     }
 
-    // Başlangıçta doğrudan simulator istendiyse veya olgu istendiyse render et
+    /* ================================================================
+       PLAN & RADAR (Sadece İstenince Açılan Genel Bakış)
+       ================================================================ */
+    function renderRadar(stage) {
+      const sched = DATA.schedule || [];
+      const rescue = DATA.rescueTemplate || {};
+      const wb = rescue.weightBearingTable || [];
+      const neuro = rescue.neuroQuickRef || [];
+
+      stage.innerHTML = `
+        <div class="osce-card">
+          <span class="osce-eyebrow">HSBFFR89 Resmi Puanlama</span>
+          <h2 style="margin-top:8px">18×4 Hazırlık Radarı</h2>
+          <p class="small muted" style="margin:6px 0 18px">Herhangi bir satıra tıklayıp o olgunun adım adım ekranına geçebilirsin.</p>
+
+          <div class="rubric-bar">
+            <div class="rb-c1" style="width:20%">Hastalık 20p</div>
+            <div class="rb-c2" style="width:25%">Değerl. 25p</div>
+            <div class="rb-c3" style="width:35%">Plan &amp; Uygulama 35p</div>
+            <div class="rb-c4" style="width:20%">Ev Prog. 20p</div>
+          </div>
+
+          <div class="clean-table-wrap">
+            <table class="clean-table clickable">
+              <thead>
+                <tr><th>#</th><th>Olgu</th><th>20p</th><th>25p</th><th>35p</th><th>20p</th><th>Toplam</th></tr>
+              </thead>
+              <tbody>
+                ${CASES.map(c => {
+                  const sc = ST.scores[c.id];
+                  const cell = k => `<span class="radar-cell ${levelTone(sc ? sc[k] : null)}">${sc && sc[k] != null ? sc[k] + '/4' : '—'}</span>`;
+                  return `
+                    <tr data-jump="${c.id}">
+                      <td><strong>${c.num}</strong></td>
+                      <td>
+                        <div style="font-weight:650">${esc(c.shortTitle || c.title)}</div>
+                        <div class="small muted">${esc(c.region)} · Tier ${c.tier}</div>
+                      </td>
+                      <td>${cell('c1')}</td>
+                      <td>${cell('c2')}</td>
+                      <td>${cell('c3')}</td>
+                      <td>${cell('c4')}</td>
+                      <td><span class="radar-cell ${scoreTone(sc ? sc.total : null)}">${sc && sc.total != null ? fmtPts(sc.total) : '—'}</span></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="osce-card">
+          <h2 style="margin-bottom:6px">Bugünlük 5 Bloklu Çalışma Rotası</h2>
+          <p class="small muted" style="margin:0 0 18px">Yaptıkça işaretle; gün sonunda tüm çekirdek olgular bitmiş olacak.</p>
+          ${sched.map(bl => `
+            <div class="rota-item">
+              <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
+                <strong style="font-size:16.5px;color:var(--accent)">${esc(bl.title)}</strong>
+                <span class="small muted">${esc(bl.duration || '')}</span>
+              </div>
+              ${(bl.tasks || []).map(t => `
+                <label class="rota-check${ST.scheduleDone[t.id] ? ' done' : ''}">
+                  <input type="checkbox" data-tid="${esc(t.id)}" ${ST.scheduleDone[t.id] ? 'checked' : ''}>
+                  <span style="font-family:var(--f-read);font-size:16px">${esc(t.text)}</span>
+                </label>
+              `).join('')}
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="osce-card">
+          <h2 style="margin-bottom:16px">Hızlı Başvuru Tabloları</h2>
+          <details class="ek-item">
+            <summary><span>Yük Verme Kodları (NWB → FWB) ve Merdiven Kuralı</span></summary>
+            <div style="padding-top:14px">
+              <div class="clean-table-wrap">
+                <table class="clean-table">
+                  <thead><tr><th>Kod</th><th>Türkçe</th><th>Yük</th><th>Kural</th></tr></thead>
+                  <tbody>${wb.map(w => `<tr><td><strong>${esc(w.code)}</strong></td><td>${esc(w.turkish || '')}</td><td><strong>${esc(w.percent || '')}</strong></td><td style="font-family:var(--f-read)">${esc(w.rule || '')}</td></tr>`).join('')}</tbody>
+                </table>
+              </div>
+              <p style="margin:14px 0 0;font-family:var(--f-read)"><strong>Merdiven kuralı:</strong> Çıkarken önce sağlam bacak ("iyi bacak cennete"), inerken önce koltuk değnekleri ve yaralı bacak ("kötü bacak cehenneme").</p>
+            </div>
+          </details>
+          <details class="ek-item">
+            <summary><span>Dermatom · Miyotom · Derin Tendon Refleksi (C5–S1)</span></summary>
+            <div style="padding-top:14px">
+              <div class="clean-table-wrap">
+                <table class="clean-table">
+                  <thead><tr><th>Kök</th><th>Dermatom</th><th>Miyotom</th><th>Refleks</th></tr></thead>
+                  <tbody>${neuro.map(n => `<tr><td><strong>${esc(n.root)}</strong></td><td style="font-family:var(--f-read)">${esc(n.dermatome)}</td><td style="font-family:var(--f-read)">${esc(n.myotome)}</td><td>${esc(n.reflex || '—')}</td></tr>`).join('')}</tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+          <details class="ek-item">
+            <summary><span>Resmi HSBFFR89 Düzey 0–4 Açıklamaları</span></summary>
+            <div style="padding-top:14px" class="prose-block">
+              ${RUBRIC.criteria.map(cr => `
+                <h3 style="margin-top:18px;padding-top:16px">${cr.no}. ${esc(cr.name)} (${cr.weight} puan)</h3>
+                <ul>${(cr.levels || []).map((lv, i) => `<li><strong>Düzey ${i} (${fmtPts(cr.weight * i / 4)}p):</strong> ${esc(lv)}</li>`).join('')}</ul>
+              `).join('')}
+            </div>
+          </details>
+        </div>
+      `;
+
+      stage.querySelectorAll('[data-jump]').forEach(tr => tr.addEventListener('click', () => openCase(tr.dataset.jump, 0)));
+      stage.querySelectorAll('[data-tid]').forEach(cb => cb.addEventListener('change', () => {
+        if (cb.checked) ST.scheduleDone[cb.dataset.tid] = true;
+        else delete ST.scheduleDone[cb.dataset.tid];
+        saveState(ST);
+        render();
+      }));
+    }
+
     render();
   }
 

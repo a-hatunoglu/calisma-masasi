@@ -166,7 +166,7 @@
       <h1>${esc(C.title)}</h1>
       <p class="lede">${esc(C.blurb)}</p>
       ${C.info ? `<p class="muted small">${esc(C.info)}</p>` : ''}
-      ${C.id === 'ortopedik' ? `<section class="osce-hero-cta"><div><span class="osce-badge">Ayrı Bölüm · Resmi HSBFFR89 Formu (20-25-35-20)</span><h2>🩺 Ortopedik Uygulama Sınavı (OSCE) Hazırlık Stüdyosu</h2><p>Normal teorik akıştan bağımsız, yarınki sözlü ve uygulamalı sınava özel: 18 olgu (yatak başı tutuş &amp; pozisyon reçeteleri), 45 özel test matkapı, 0–4 resmi rubrik puanlama radarı ve 8 dakikalık canlı OSCE simülatörü.</p></div><div class="row"><a class="btn" href="#/uygulama">Stüdyoyu Aç</a><a class="btn ghost" href="#/uygulama/simulator">🎲 Kör Olgu Çek</a></div></section>` : ''}
+      ${C.id === 'ortopedik' ? `<section class="osce-hero-cta"><div><span class="osce-eyebrow">Ayrı Bölüm · Resmi HSBFFR89 (20-25-35-20)</span><h2>Ortopedik Uygulama Sınavı (OSCE) Stüdyosu</h2><p>Konuya sıfırdan başlayanlar için 10 dakikalık temel mantık rehberi, sade dille 18 olgu, yatak başı adım adım tutuş tarifleri, 46 özel test ve 8 dk canlı sınav provası.</p></div><div class="row"><a class="btn" href="#/uygulama">Sıfırdan Başla</a><a class="btn ghost" href="#/uygulama/simulator">Sınav Provası</a></div></section>` : ''}
       <section class="trace" aria-labelledby="trace-h">
         <div class="trace-head"><strong id="trace-h">Hakimiyet eğrisi</strong>
           <span class="muted small">${done}/${MODS.length} bölüm tamam, toplam ${totalQ} soru</span></div>

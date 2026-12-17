@@ -93,6 +93,7 @@
   ];
   if (C.hasCalc) NAV.push(['#/hesap', 'Hesap atölyesi']);
   if (C.id === 'biyoistatistik') NAV.push(['#/simulasyon', '🎯 Sınav Simülasyonu']);
+  if (C.id === 'ortopedik') NAV.push(['#/uygulama', '🩺 Uygulama Sınavı']);
   function shell(active, inner) {
     const nav = NAV.map(([href, t]) => `<a href="${href}"${active === href ? ' aria-current="page"' : ''}>${t}</a>`).join('');
     $app.innerHTML = `<header class="top"><a class="home" href="index.html">Çalışma masası</a><span class="sep">/</span>
@@ -165,6 +166,7 @@
       <h1>${esc(C.title)}</h1>
       <p class="lede">${esc(C.blurb)}</p>
       ${C.info ? `<p class="muted small">${esc(C.info)}</p>` : ''}
+      ${C.id === 'ortopedik' ? `<section class="osce-hero-cta"><div><span class="osce-badge">Ayrı Bölüm · Resmi HSBFFR89 Formu (20-25-35-20)</span><h2>🩺 Ortopedik Uygulama Sınavı (OSCE) Hazırlık Stüdyosu</h2><p>Normal teorik akıştan bağımsız, yarınki sözlü ve uygulamalı sınava özel: 18 olgu (yatak başı tutuş &amp; pozisyon reçeteleri), 45 özel test matkapı, 0–4 resmi rubrik puanlama radarı ve 8 dakikalık canlı OSCE simülatörü.</p></div><div class="row"><a class="btn" href="#/uygulama">Stüdyoyu Aç</a><a class="btn ghost" href="#/uygulama/simulator">🎲 Kör Olgu Çek</a></div></section>` : ''}
       <section class="trace" aria-labelledby="trace-h">
         <div class="trace-head"><strong id="trace-h">Hakimiyet eğrisi</strong>
           <span class="muted small">${done}/${MODS.length} bölüm tamam, toplam ${totalQ} soru</span></div>
@@ -182,6 +184,7 @@
         <a class="tool" href="#/notlar"><span class="count">${S.notebook.pages.length} sayfa</span><h3>Not defteri & Sözlük</h3><p>${esc(C.title)} dersine özel notların ve tüm bölümlerin kavramlar sözlüğü.</p></a>
         ${C.hasCalc ? `<a class="tool" href="#/hesap"><h3>Hesap atölyesi</h3><p>Her seferinde yeni veri seti; adım adım çözüm.</p></a>` : ''}
         ${C.id === 'biyoistatistik' ? `<a class="tool" href="#/simulasyon" style="border-left: 4px solid var(--accent);"><span class="count">2 Mod</span><h3>🎯 Vize Sınavı Simülasyonu</h3><p>Hocanın derste çözdüğü Excel frekans tablosu, dağılım ölçüleri ve parametrik test şartları (Seçenek 1: Tablo Sınavı, Seçenek 2: Soru Soru Test).</p></a>` : ''}
+        ${C.id === 'ortopedik' ? `<a class="tool" href="#/uygulama" style="border-left: 4px solid var(--accent);"><span class="count">18 Olgu · 4 Mod</span><h3>🩺 Uygulama Sınavı Stüdyosu</h3><p>Resmi 20-25-35-20 değerlendirme formuna göre aktif sesli prova, yatak başı tutuş reçeteleri, 45 özel test matkapı ve 8 dk canlı OSCE simülatörü.</p></a>` : ''}
       </div>
       <p class="foot">İlerlemen bu tarayıcıda saklanır. Kaynaklar: ${esc(C.sourceNote || 'ders slaytları')}.</p>`);
   }
@@ -729,6 +732,20 @@
     newQ();
   }
 
+  /* ---------------- ortopedik uygulama sınavı stüdyosu ---------------- */
+  function viewUygulama(tab, itemId) {
+    currentModId = null;
+    updateDrawerCounts();
+    const UI = window.ORTO_UYGULAMA_UI;
+    const main = shell('#/uygulama', `<div id="osce-app-root"></div>`);
+    const root = main.querySelector('#osce-app-root');
+    if (UI && root) {
+      UI.render(root, { tab, itemId });
+    } else {
+      root.innerHTML = '<div class="empty">Uygulama sınavı stüdyosu yüklenemedi.</div>';
+    }
+  }
+
   /* ---------------- sınav simülasyonu ---------------- */
   function viewSimulasyon() {
     currentModId = null;
@@ -1219,6 +1236,7 @@
       case 'deneme': return viewDeneme();
       case 'hesap': return viewHesap();
       case 'simulasyon': return viewSimulasyon();
+      case 'uygulama': return viewUygulama(parts[1], parts[2]);
       case 'notlar': return viewNotlar();
       default: return viewHome();
     }
